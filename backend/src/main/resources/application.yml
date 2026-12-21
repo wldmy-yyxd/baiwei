@@ -1,0 +1,55 @@
+server:
+  port: ${SERVER_PORT:8080}
+spring:
+  application:
+    name: baiwei-backend
+  datasource:
+    url: jdbc:mysql://localhost:3306/baiwei?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:root}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:db/schema.sql
+      data-locations: classpath:db/seed.sql
+      continue-on-error: true
+  jackson:
+    date-format: yyyy-MM-dd HH:mm:ss
+    time-zone: Asia/Shanghai
+  servlet:
+    multipart:
+      max-file-size: 5MB
+      max-request-size: 16MB
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    db-config:
+      logic-delete-field: deleted
+      logic-delete-value: 1
+      logic-not-delete-value: 0
+management:
+  health:
+    redis:
+      enabled: false
+baiwei:
+  jwt:
+    secret: ${JWT_SECRET:baiwei-course-demo-secret-key-change-me-0123456789}
+    expire-hours: 2
+  redis:
+    enabled: false
+  order:
+    pay-timeout-minutes: ${PAY_TIMEOUT_MINUTES:15}
+    accept-timeout-minutes: ${ACCEPT_TIMEOUT_MINUTES:10}
+  upload-dir: ${UPLOAD_DIR:uploads}
+  ai:
+    # OpenAI-compatible LLM (DeepSeek by default). Set AI_API_KEY to enable;
+    # without it the AI assistant degrades to the built-in rule engine.
+    # Qwen example: AI_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1 AI_MODEL=qwen-plus
+    api-key: ${AI_API_KEY:}
+    base-url: ${AI_BASE_URL:https://api.deepseek.com}
+    model: ${AI_MODEL:deepseek-chat}
+logging:
+  level:
+    com.baiwei: INFO
