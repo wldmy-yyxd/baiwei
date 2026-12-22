@@ -32,21 +32,23 @@ public class AiController {
     private final CoreService core;
     private final LlmClient llm;
     private final ObjectMapper mapper = new ObjectMapper();
-    private final Map<Long, Deque<Long>> rateLimit = new ConcurrentHashMap<>();
+    private final RateLimiter rateLimiter;
+    private final jakarta.servlet.http.HttpServletRequest request;
 
-    public AiController(CoreService core, LlmClient llm) {
+    public AiController(CoreService core, LlmClient llm, RateLimiter rateLimiter,
+                        jakarta.servlet.http.HttpServletRequest request) {
         this.core = core;
         this.llm = llm;
+        this.rateLimiter = rateLimiter;
+        this.request = request;
     }
 
     private void checkRateLimit(Long userId) {
-        long now = System.currentTimeMillis();
-        Deque<Long> q = rateLimit.computeIfAbsent(userId, k -> new ArrayDeque<>());
-        synchronized (q) {
-            while (!q.isEmpty() && now - q.peekFirst() > 60_000) q.pollFirst();
-            if (q.size() >= 10) throw new BizException(429, "AI请求过于频繁，每分钟最多10次，请稍后再试");
-            q.addLast(now);
-        }
+        // Three layers: per-user, per-IP, and a global ceiling. Bulk-registering
+        // accounts multiplies only the first, so IP/global caps bound LLM cost.
+        rateLimiter.check("ai:user:" + userId, 10, 60_000L, "AI请求过于频繁，每分钟最多10次，请稍后再试");
+        rateLimiter.check("ai:ip:" + RateLimiter.clientIp(request), 30, 60_000L, "AI请求过于频繁，请稍后再试");
+        rateLimiter.check("ai:global", 120, 60_000L, "AI服务繁忙，请稍后再试");
     }
 
     private void record(Long userId, String message, String reply, String tool, String result) {
@@ -168,6 +170,7 @@ public class AiController {
         SysUser me = core.currentUser();
         checkRateLimit(me.getId());
         String message = Req.requireStr(body, "message", "消息");
+        if (message.length() > 1000) throw BizException.bad("消息不能超过1000个字符");
         Long roomId = Req.lng(body, "roomId");
         String tool;
         String reply;

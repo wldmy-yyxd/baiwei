@@ -2,9 +2,12 @@ package com.baiwei.config;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baiwei.entity.RoomMember;
+import com.baiwei.entity.SysUser;
 import com.baiwei.mapper.RoomMemberMapper;
+import com.baiwei.mapper.SysUserMapper;
 import com.baiwei.ws.RoomEventPusher;
 import io.jsonwebtoken.Claims;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.server.ServerHttpRequest;
 import org.springframework.http.server.ServerHttpResponse;
@@ -25,17 +28,24 @@ public class WebSocketConfig implements WebSocketConfigurer {
     private final JwtUtil jwt;
     private final TokenBlacklist blacklist;
     private final RoomMemberMapper memberMapper;
+    private final SysUserMapper userMapper;
     private final RoomEventPusher pusher;
+    private final String[] allowedOrigins;
 
-    public WebSocketConfig(JwtUtil jwt, TokenBlacklist blacklist, RoomMemberMapper memberMapper, RoomEventPusher pusher) {
-        this.jwt = jwt; this.blacklist = blacklist; this.memberMapper = memberMapper; this.pusher = pusher;
+    public WebSocketConfig(JwtUtil jwt, TokenBlacklist blacklist, RoomMemberMapper memberMapper,
+                           SysUserMapper userMapper, RoomEventPusher pusher,
+                           @Value("${baiwei.cors.allowed-origins:http://localhost:5173,http://localhost:5174}") String origins) {
+        this.jwt = jwt; this.blacklist = blacklist; this.memberMapper = memberMapper;
+        this.userMapper = userMapper; this.pusher = pusher;
+        this.allowedOrigins = java.util.Arrays.stream(origins.split(","))
+                .map(String::trim).filter(x -> !x.isEmpty()).toArray(String[]::new);
     }
 
     @Override
     public void registerWebSocketHandlers(WebSocketHandlerRegistry registry) {
         registry.addHandler(new RoomHandler(pusher), "/ws/rooms/{roomId}")
                 .addInterceptors(new AuthInterceptor())
-                .setAllowedOriginPatterns("*");
+                .setAllowedOriginPatterns(allowedOrigins);
     }
 
     class AuthInterceptor implements HandshakeInterceptor {
@@ -51,6 +61,8 @@ public class WebSocketConfig implements WebSocketConfigurer {
                 Claims claims = jwt.parse(token);
                 if (claims == null) return false;
                 Long userId = Long.valueOf(claims.getSubject());
+                SysUser user = userMapper.selectById(userId);
+                if (user == null || !Boolean.TRUE.equals(user.getEnabled())) return false;
                 Long count = memberMapper.selectCount(new LambdaQueryWrapper<RoomMember>()
                         .eq(RoomMember::getRoomId, roomId).eq(RoomMember::getUserId, userId)
                         .eq(RoomMember::getStatus, "ACTIVE"));

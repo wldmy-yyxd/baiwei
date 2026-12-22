@@ -2,10 +2,17 @@ import { defineStore } from 'pinia'
 import { authApi } from '../api'
 import type { User } from '../types'
 
+function safeParseUser(): User | null {
+  try { return JSON.parse(localStorage.getItem('bw_user') || 'null') as User | null }
+  catch {
+    localStorage.removeItem('bw_token'); localStorage.removeItem('bw_user')
+    return null
+  }
+}
 export const useUserStore = defineStore('user', {
   state: () => ({
     token: localStorage.getItem('bw_token') || '',
-    user: (JSON.parse(localStorage.getItem('bw_user') || 'null') as User | null),
+    user: safeParseUser(),
   }),
   getters: {
     isLogin: s => !!s.token,

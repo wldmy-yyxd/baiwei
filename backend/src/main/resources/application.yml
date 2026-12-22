@@ -33,9 +33,20 @@ management:
   health:
     redis:
       enabled: false
+springdoc:
+  api-docs:
+    enabled: ${SWAGGER_ENABLED:true}
+  swagger-ui:
+    enabled: ${SWAGGER_ENABLED:true}
 baiwei:
+  # Demo seed accounts (admin/merchant1/user1..3). Local demo default on;
+  # set DEMO_ENABLED=false for any non-local deployment.
+  demo:
+    enabled: ${DEMO_ENABLED:true}
+  cors:
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://localhost:5174,http://127.0.0.1:5173,http://127.0.0.1:5174}
   jwt:
-    secret: ${JWT_SECRET:baiwei-course-demo-secret-key-change-me-0123456789}
+    secret: ${JWT_SECRET:}
     expire-hours: 2
   redis:
     enabled: false

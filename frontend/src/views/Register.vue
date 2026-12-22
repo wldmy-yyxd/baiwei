@@ -14,7 +14,9 @@ const rules = {
   confirm: [{ validator: (_: any, v: string, cb: any) => v === form.password ? cb() : cb(new Error('两次密码不一致')), trigger: 'blur' }],
 }
 async function submit() {
-  await formRef.value.validate(); loading.value = true
+  if (loading.value) return
+  loading.value = true
+  try { await formRef.value.validate() } catch { loading.value = false; return }
   try {
     await authApi.register({ username: form.username, password: form.password, nickname: form.nickname || undefined })
     await store.login(form.username, form.password)

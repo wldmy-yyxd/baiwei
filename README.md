@@ -64,7 +64,9 @@ mysql -uroot -p baiwei < sql\seed.sql
 4. 后端端口 **8080**，接口基址 `http://localhost:8080/api`。
 5. Swagger 接口文档：`http://localhost:8080/swagger-ui.html`（若配置了 context-path，以控制台打印地址为准）。
 
-可选环境变量：`DB_PASSWORD`（数据库密码）、`JWT_SECRET`（JWT 密钥）、`AI_API_KEY` / `AI_BASE_URL` / `AI_MODEL`（大模型，见下）。
+可选环境变量：`DB_PASSWORD`（数据库密码）、`JWT_SECRET`（JWT 密钥，至少32位随机字符串）、`AI_API_KEY` / `AI_BASE_URL` / `AI_MODEL`（大模型，见下）。
+
+> **安全说明（重要）**：JWT 密钥没有内置默认值。本地不设置 `JWT_SECRET` 时后端会生成临时随机密钥并打印警告（重启后需重新登录，演示无影响）；`prod` profile 下未设置会拒绝启动。演示账号默认开启（`DEMO_ENABLED=true`），任何非本地部署必须设置 `DEMO_ENABLED=false`、`SWAGGER_ENABLED=false`、强随机 `JWT_SECRET`，并按需设置 `CORS_ALLOWED_ORIGINS`；前端生产构建用 `VITE_DEMO_ENABLED=false` 去掉一键填充。
 
 ### 接入真大模型（AI 助手）
 

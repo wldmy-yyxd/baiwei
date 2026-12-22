@@ -20,7 +20,9 @@ watch(() => props.modelValue, async v => {
 })
 const rules = { name: [{ required: true, message: '请输入房间名称', trigger: 'blur' }], merchantId: [{ required: true, message: '请选择商家', trigger: 'change' }], deadline: [{ required: true, message: '请选择截止时间', trigger: 'change' }] }
 async function submit() {
-  await formRef.value.validate(); loading.value = true
+  if (loading.value) return
+  loading.value = true
+  try { await formRef.value.validate() } catch { loading.value = false; return }
   try {
     const room: any = await roomApi.create({ ...form, budget: Number(form.budget) })
     ElMessage.success(`房间创建成功，邀请码 ${room.inviteCode}`)

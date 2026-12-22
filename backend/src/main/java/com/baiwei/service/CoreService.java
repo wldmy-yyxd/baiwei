@@ -118,6 +118,7 @@ public class CoreService {
         SysUser u = requireRole("MERCHANT");
         Merchant m = merchants.selectOne(new LambdaQueryWrapper<Merchant>().eq(Merchant::getOwnerUserId, u.getId()));
         if (m == null) throw BizException.forbidden();
+        if (!Boolean.TRUE.equals(m.getEnabled())) throw new BizException(403, "商家已被管理员停用");
         return m;
     }
     public String nickname(Long userId) {
@@ -274,8 +275,15 @@ public class CoreService {
         String finalStatus = decided != null ? decided
                 : expired ? (PureLogic.votePassed(support, voters.size()) ? "PASSED" : "REJECTED") : null;
         if (finalStatus == null) return false;
+        GroupRoom room = rooms.selectById(p.getRoomId());
+        if (room == null || !"ORDERING".equals(room.getStatus())) finalStatus = "REJECTED";
+        // CAS claim: only the caller that flips VOTING -> final adds to the cart,
+        // so concurrent settlers cannot duplicate the public dish.
+        int claimed = proposals.update(null,
+                new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<RoomProposal>()
+                        .eq("id", p.getId()).eq("status", "VOTING").set("status", finalStatus));
+        if (claimed == 0) return false;
         p.setStatus(finalStatus);
-        proposals.updateById(p);
         if ("PASSED".equals(finalStatus)) {
             CartItem exist = cartItems.selectOne(new LambdaQueryWrapper<CartItem>()
                     .eq(CartItem::getRoomId, p.getRoomId()).eq(CartItem::getPublicItem, true)
@@ -445,6 +453,7 @@ public class CoreService {
                 item.setAmount(SplitCalculator.money(price.multiply(BigDecimal.valueOf(c.getQuantity()))));
                 item.setOwnerId(Boolean.TRUE.equals(c.getPublicItem()) ? null : c.getOwnerId());
                 item.setPublicItem(Boolean.TRUE.equals(c.getPublicItem()));
+                item.setStockDeducted(d != null && Boolean.TRUE.equals(d.getStockEnabled()) ? c.getQuantity() : 0);
                 orderItems.insert(item);
             }
             for (SplitCalculator.Result r : results) {
@@ -483,7 +492,7 @@ public class CoreService {
     }
 
     public PaymentRecord payOrder(Long orderId, Long userId, String idempotencyKey) {
-        synchronized (("pay-" + orderId + "-" + userId).intern()) {
+        synchronized (("pay-" + orderId).intern()) { // per-order: members serialize, no stale PARTIAL
             return tx.execute(status -> doPay(orderId, userId, idempotencyKey));
         }
     }
@@ -496,7 +505,18 @@ public class CoreService {
         if ("PAID".equals(share.getPayStatus())) {
             PaymentRecord exist = payments.selectOne(new LambdaQueryWrapper<PaymentRecord>()
                     .eq(PaymentRecord::getShareId, share.getId()));
-            if (exist != null) return exist; // idempotent: return original payment
+            if (exist != null) {
+                // Self-heal: if everyone has paid but the order still says
+                // PARTIAL (legacy race), repair it instead of timing out.
+                if ("PARTIAL".equals(o.getPayStatus())
+                        && sharesOf(orderId).stream().allMatch(s -> "PAID".equals(s.getPayStatus()))) {
+                    o.setPayStatus("PAID");
+                    o.setPaidTime(LocalDateTime.now());
+                    o.setAcceptDeadline(LocalDateTime.now().plusMinutes(acceptTimeoutMinutes));
+                    orders.updateById(o);
+                }
+                return exist; // idempotent: return original payment
+            }
         }
         if ("CLOSED".equals(o.getPayStatus())) throw BizException.bad("订单已关闭，无法支付");
         if (o.getPayDeadline() != null && LocalDateTime.now().isAfter(o.getPayDeadline())
@@ -532,9 +552,13 @@ public class CoreService {
     /** Close order: revoke simulated payments, release reserved stock, notify members. */
     @Transactional
     public void closeOrder(OrderMaster o, String reason) {
-        if ("CLOSED".equals(o.getPayStatus())) return;
+        // Atomic claim: concurrent closers (lazy timeout + scheduler + reject)
+        // must not double-release stock or double-notify.
+        int claimed = orders.update(null,
+                new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<OrderMaster>()
+                        .eq("id", o.getId()).ne("pay_status", "CLOSED").set("pay_status", "CLOSED"));
+        if (claimed == 0) return;
         o.setPayStatus("CLOSED");
-        orders.updateById(o);
         List<PaymentRecord> ps = payments.selectList(new LambdaQueryWrapper<PaymentRecord>()
                 .eq(PaymentRecord::getOrderId, o.getId()).eq(PaymentRecord::getStatus, "SUCCESS"));
         for (PaymentRecord p : ps) { p.setStatus("REVOKED"); payments.updateById(p); }
@@ -546,18 +570,26 @@ public class CoreService {
     }
 
     public void releaseStock(OrderMaster o) {
-        if (Boolean.TRUE.equals(o.getStockReleased())) return;
+        int claimed = orders.update(null,
+                new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<OrderMaster>()
+                        .eq("id", o.getId()).eq("stock_released", false).set("stock_released", true));
+        if (claimed == 0) return; // already released by a concurrent closer
+        o.setStockReleased(true);
         List<OrderItem> items = orderItems.selectList(new LambdaQueryWrapper<OrderItem>()
                 .eq(OrderItem::getOrderId, o.getId()));
         Map<Long, Integer> byDish = new HashMap<>();
-        for (OrderItem i : items) if (i.getDishId() != null) byDish.merge(i.getDishId(), i.getQuantity(), Integer::sum);
+        for (OrderItem i : items) {
+            int deducted = i.getStockDeducted() == null ? 0 : i.getStockDeducted();
+            if (i.getDishId() != null && deducted > 0) byDish.merge(i.getDishId(), deducted, Integer::sum);
+        }
         for (Map.Entry<Long, Integer> e : byDish.entrySet()) {
             Dish d = dishes.selectById(e.getKey());
-            if (d != null && Boolean.TRUE.equals(d.getStockEnabled()))
-                dishes.restoreStock(d.getId(), e.getValue());
+            // Restore unconditionally: stock was reserved at lock time when the
+            // dish had stock enabled; the merchant toggling it later must not
+            // make the release vanish. (If it was never reserved, restoreStock
+            // only affects dishes that track stock; see DishMapper guard.)
+            if (d != null) dishes.restoreStock(d.getId(), e.getValue());
         }
-        o.setStockReleased(true);
-        orders.updateById(o);
     }
 
     /** Lazy timeout handling used by queries and the scheduler. */
@@ -585,10 +617,16 @@ public class CoreService {
             throw BizException.bad("售后当前状态不允许此操作（" + a.getStatus() + "）");
         if (("DONE".equals(target) || "REJECTED".equals(target)) && (opinion == null || opinion.isBlank()))
             throw BizException.bad("REJECTED".equals(target) ? "拒绝售后必须填写原因" : "处理完成必须填写处理说明");
+        int claimed = afterSales.update(null,
+                new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<AfterSale>()
+                        .eq("id", a.getId()).eq("status", a.getStatus())
+                        .set("status", target)
+                        .set(opinion != null && !opinion.isBlank(), "opinion", opinion == null ? null : opinion.trim())
+                        .set("handler_id", handlerId));
+        if (claimed == 0) throw BizException.bad("售后状态已被他人处理，请刷新后重试");
         a.setStatus(target);
         if (opinion != null && !opinion.isBlank()) a.setOpinion(opinion.trim());
         a.setHandlerId(handlerId);
-        afterSales.updateById(a);
         notify(a.getUserId(), "AFTER_SALE", "售后进度更新", "您的售后申请状态已更新为 " + target);
         audit(handlerId, "HANDLE_AFTER_SALE", "afterSale:" + a.getId(), target);
         return a;
@@ -596,9 +634,12 @@ public class CoreService {
 
     @Transactional
     public void markMerchantTimeout(OrderMaster o) {
-        if (!"PAID".equals(o.getPayStatus())) return;
+        int claimed = orders.update(null,
+                new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<OrderMaster>()
+                        .eq("id", o.getId()).eq("pay_status", "PAID").eq("fulfill_status", "WAITING")
+                        .set("pay_status", "MERCHANT_TIMEOUT"));
+        if (claimed == 0) return; // merchant accepted/rejected concurrently
         o.setPayStatus("MERCHANT_TIMEOUT");
-        orders.updateById(o);
         for (OrderShare s : sharesOf(o.getId()))
             notify(s.getUserId(), "MERCHANT_TIMEOUT", "商家接单超时",
                     "订单 " + o.getOrderNo() + " 商家接单超时，管理员将联系商家处理");

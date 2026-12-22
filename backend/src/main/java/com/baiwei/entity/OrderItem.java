@@ -16,6 +16,8 @@ public class OrderItem {
     private BigDecimal amount;
     private Long ownerId;
     private Boolean publicItem;
+    /** Stock actually deducted at lock time; release restores exactly this. */
+    private Integer stockDeducted;
     private LocalDateTime createdAt;
     public Long getId() { return id; }
     public void setId(Long id) { this.id = id; }
@@ -39,6 +41,8 @@ public class OrderItem {
     public void setOwnerId(Long ownerId) { this.ownerId = ownerId; }
     public Boolean getPublicItem() { return publicItem; }
     public void setPublicItem(Boolean publicItem) { this.publicItem = publicItem; }
+    public Integer getStockDeducted() { return stockDeducted; }
+    public void setStockDeducted(Integer stockDeducted) { this.stockDeducted = stockDeducted; }
     public LocalDateTime getCreatedAt() { return createdAt; }
     public void setCreatedAt(LocalDateTime createdAt) { this.createdAt = createdAt; }
 }

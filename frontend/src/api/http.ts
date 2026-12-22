@@ -31,6 +31,6 @@ http.interceptors.response.use(
 )
 function handle401() {
   localStorage.removeItem('bw_token'); localStorage.removeItem('bw_user')
-  if (!location.pathname.startsWith('/login')) location.href = '/login?redirect=' + encodeURIComponent(location.pathname)
+  if (!location.pathname.startsWith('/login')) location.href = '/login?redirect=' + encodeURIComponent(location.pathname + location.search + location.hash)
 }
 export default http

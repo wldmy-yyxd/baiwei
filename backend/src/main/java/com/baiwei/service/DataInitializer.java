@@ -5,6 +5,8 @@ import com.baiwei.entity.*;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -19,16 +21,22 @@ import java.util.List;
 public class DataInitializer implements ApplicationRunner {
     private final CoreService core;
     private final PasswordEncoder encoder;
+    private final JdbcTemplate jdbc;
+    private final boolean demoEnabled;
 
-    public DataInitializer(CoreService core, PasswordEncoder encoder) {
-        this.core = core; this.encoder = encoder;
+    public DataInitializer(CoreService core, PasswordEncoder encoder, JdbcTemplate jdbc,
+                           @Value("${baiwei.demo.enabled:true}") boolean demoEnabled) {
+        this.core = core; this.encoder = encoder; this.jdbc = jdbc; this.demoEnabled = demoEnabled;
     }
 
     @Override
     @Transactional
     public void run(ApplicationArguments args) {
+        if (!demoEnabled) return; // DEMO_ENABLED=false: no known-password seed accounts
         SysUser admin = ensureUser("admin", "admin123", "管理员", "ADMIN");
+        if (admin == null) return; // seed admin was deleted on purpose; do not resurrect it
         SysUser merchantUser = ensureUser("merchant1", "merchant123", "川香小馆店长", "MERCHANT");
+        if (merchantUser == null) return;
         ensureUser("user1", "user123456", "小明", "USER");
         ensureUser("user2", "user123456", "小红", "USER");
         ensureUser("user3", "user123456", "小刚", "USER");
@@ -55,6 +63,11 @@ public class DataInitializer implements ApplicationRunner {
     private SysUser ensureUser(String username, String password, String nickname, String role) {
         SysUser u = core.users().selectOne(new LambdaQueryWrapper<SysUser>().eq(SysUser::getUsername, username));
         if (u != null) return u;
+        // A logically-deleted seed account must stay deleted (no resurrection
+        // with the well-known demo password on restart).
+        Integer deleted = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM sys_user WHERE username = ? AND deleted = 1", Integer.class, username);
+        if (deleted != null && deleted > 0) return null;
         u = new SysUser();
         u.setUsername(username);
         u.setPassword(encoder.encode(password));

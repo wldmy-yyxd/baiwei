@@ -69,6 +69,7 @@ public class LlmClient {
             ObjectNode body = mapper.createObjectNode();
             body.put("model", model);
             body.put("temperature", 0.3);
+            body.put("max_tokens", 800); // bound output cost per call
             ArrayNode messages = body.putArray("messages");
             messages.addObject().put("role", "system").put("content", systemPrompt);
             messages.addObject().put("role", "user").put("content", userPrompt);

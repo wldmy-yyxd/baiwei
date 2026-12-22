@@ -44,7 +44,10 @@ function open() {
   result.value = null; error.value = ''
   if (props.mode !== 'merchant') generate()
 }
+let genSeq = 0
 async function generate() {
+  if (loading.value) return
+  const seq = ++genSeq
   loading.value = true; error.value = ''
   try {
     const extra = form.extraRequirement.trim().slice(0, 200)
@@ -55,19 +58,25 @@ async function generate() {
       })
     else if (props.mode === 'public') result.value = await aiApi.recommendPublic(props.roomId!, extra)
     else result.value = await aiApi.recommend(props.roomId!, extra)
+    if (seq !== genSeq) return // stale response, a newer request superseded it
   } catch (e: any) {
+    if (seq !== genSeq) return
     error.value = e?.message || 'AI 暂时不可用（每分钟限 10 次），请稍后再试'
     result.value = null
   } finally { loading.value = false }
 }
-async function run(fn: () => Promise<any> | any) {
+// Parent handlers are async; emit carries a done callback so `acting`
+// actually covers the whole operation (prevents double-add / double-room).
+async function run(event: string, payload: any) {
+  if (acting.value) return
   acting.value = true
-  try { await fn() } catch { /* 页面层已提示 */ } finally { acting.value = false }
+  try { await new Promise<void>(resolve => emit(event as any, payload, resolve)) }
+  catch { /* 页面层已提示 */ } finally { acting.value = false }
 }
-const onAdd = (it: any) => run(() => emit('add', it))
-const onPropose = (it: any) => run(() => emit('propose', it))
-const onAddAll = () => run(() => emit('addAll', items.value))
-const onProposeAll = () => run(() => emit('proposeAll', items.value))
+const onAdd = (it: any) => run('add', it)
+const onPropose = (it: any) => run('propose', it)
+const onAddAll = () => run('addAll', items.value)
+const onProposeAll = () => run('proposeAll', items.value)
 defineExpose({ open })
 </script>
 <template>

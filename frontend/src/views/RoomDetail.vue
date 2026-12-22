@@ -65,15 +65,19 @@ const removeMember = (m: any) => confirmDo(`确定移除成员「${m.nickname ||
 const transfer = (m: any) => confirmDo(`确定将发起人转交给「${m.nickname || m.username}」吗？`, () => roomApi.transferOwner(id, m.userId))
 function openSettings() { settings.value = { budget: room.value.budget, deadline: room.value.deadline }; settingsVisible.value = true }
 async function saveSettings() { await roomApi.settings(id, settings.value); settingsVisible.value = false; ElMessage.success('房间设置已更新'); await load() }
-const aiAdd = (it: any) => act(() => roomApi.addCart(id, { dishId: it.dishId, specId: it.specId, quantity: it.quantity || 1 }), `已加入：${it.dishName}`)
-const aiPropose = (it: any) => act(() => roomApi.propose(id, { dishId: it.dishId, specId: it.specId, quantity: it.quantity || 1 }), '公共提议已发起，等待成员投票')
-async function aiAddAll(items: any[]) {
-  for (const it of items) await roomApi.addCart(id, { dishId: it.dishId, specId: it.specId, quantity: it.quantity || 1 })
-  ElMessage.success('整桌已加入我的购物车'); await load()
+const aiAdd = async (it: any, done?: () => void) => { try { await act(() => roomApi.addCart(id, { dishId: it.dishId, specId: it.specId, quantity: it.quantity || 1 }), `已加入：${it.dishName}`) } catch {} finally { done?.() } }
+const aiPropose = async (it: any, done?: () => void) => { try { await act(() => roomApi.propose(id, { dishId: it.dishId, specId: it.specId, quantity: it.quantity || 1 }), '公共提议已发起，等待成员投票') } catch {} finally { done?.() } }
+async function aiAddAll(items: any[], done?: () => void) {
+  try {
+    for (const it of items) await roomApi.addCart(id, { dishId: it.dishId, specId: it.specId, quantity: it.quantity || 1 })
+    ElMessage.success('整桌已加入我的购物车'); await load()
+  } catch {} finally { done?.() }
 }
-async function aiProposeAll(items: any[]) {
-  for (const it of items) await roomApi.propose(id, { dishId: it.dishId, specId: it.specId, quantity: it.quantity || 1 })
-  ElMessage.success('已全部发起公共投票'); await load()
+async function aiProposeAll(items: any[], done?: () => void) {
+  try {
+    for (const it of items) await roomApi.propose(id, { dishId: it.dishId, specId: it.specId, quantity: it.quantity || 1 })
+    ElMessage.success('已全部发起公共投票'); await load()
+  } catch {} finally { done?.() }
 }
 </script>
 <template>

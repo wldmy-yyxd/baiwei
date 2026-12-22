@@ -20,10 +20,11 @@ import java.util.stream.Collectors;
 @RequestMapping("/api/rooms")
 public class RoomController {
     private final CoreService core;
+    private final RateLimiter rateLimiter;
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final String CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
-    public RoomController(CoreService core) { this.core = core; }
+    public RoomController(CoreService core, RateLimiter rateLimiter) { this.core = core; this.rateLimiter = rateLimiter; }
 
     private String newInviteCode() {
         for (int attempt = 0; attempt < 20; attempt++) {
@@ -41,6 +42,7 @@ public class RoomController {
     public ApiResponse<Object> create(@RequestBody Map<String, Object> body) {
         SysUser me = core.requireRole("USER");
         String name = Req.requireStr(body, "name", "房间名称");
+        if (name.length() > 100) throw BizException.bad("房间名称不能超过100个字符");
         Long merchantId = Req.requireLng(body, "merchantId", "商家");
         Merchant merchant = core.merchants().selectById(merchantId);
         if (merchant == null || !Boolean.TRUE.equals(merchant.getEnabled())) throw BizException.bad("商家不存在");
@@ -52,7 +54,8 @@ public class RoomController {
         Integer planned = Req.integer(body, "plannedCount");
         if (planned == null || planned < 2 || planned > 8) throw BizException.bad("计划人数须为2-8人");
         BigDecimal budget = Req.decimal(body, "budget");
-        if (budget == null || budget.signum() <= 0) throw BizException.bad("预算必须大于0");
+        if (budget == null || budget.signum() <= 0 || budget.compareTo(new BigDecimal("99999999")) > 0)
+            throw BizException.bad("预算必须大于0且不超过99999999");
         LocalDateTime deadline = Req.dateTime(body, "deadline");
         if (deadline == null) throw BizException.bad("拼单截止时间不能为空");
         if (!deadline.isAfter(LocalDateTime.now())) throw BizException.bad("拼单截止时间必须为未来时间");
@@ -95,9 +98,19 @@ public class RoomController {
 
     @PostMapping("/join")
     @Transactional
-    public ApiResponse<Object> join(@RequestBody Map<String, Object> body) {
+    public ApiResponse<Object> join(@RequestBody Map<String, Object> body,
+                                    jakarta.servlet.http.HttpServletRequest req) {
         SysUser me = core.requireRole("USER");
+        // Invite-code guessing throttle: per user and per IP.
+        rateLimiter.check("join:user:" + me.getId(), 20, 600_000L, "加入房间尝试过于频繁，请稍后再试");
+        rateLimiter.check("join:ip:" + RateLimiter.clientIp(req), 60, 600_000L, "加入房间尝试过于频繁，请稍后再试");
         String code = Req.requireStr(body, "inviteCode", "邀请码").toUpperCase();
+        synchronized (("join-" + code).intern()) {
+            return doJoin(me, code);
+        }
+    }
+
+    private ApiResponse<Object> doJoin(SysUser me, String code) {
         GroupRoom room = core.rooms().selectOne(new LambdaQueryWrapper<GroupRoom>().eq(GroupRoom::getInviteCode, code));
         if (room == null) throw BizException.bad("邀请码无效");
         core.expireRoomIfNeeded(room);
@@ -334,6 +347,12 @@ public class RoomController {
 
     @PostMapping("/{id}/cart/items")
     public ApiResponse<Object> addCartItem(@PathVariable Long id, @RequestBody Map<String, Object> body) {
+        synchronized (("room-lock-" + id).intern()) {
+            return doAddCartItem(id, body);
+        }
+    }
+
+    private ApiResponse<Object> doAddCartItem(Long id, Map<String, Object> body) {
         Long userId = core.currentUserId();
         GroupRoom room = core.roomOr404(id);
         core.requireMember(id, userId);
@@ -384,16 +403,20 @@ public class RoomController {
         core.requireOrdering(room);
         CartItem item = ownCartItem(id, itemId, userId);
         Integer version = Req.integer(body, "version");
-        if (version != null && !version.equals(item.getVersion()))
-            throw BizException.conflict("数据已更新，请刷新后重试");
+        if (version == null) throw BizException.bad("缺少版本号，请刷新后重试");
         Integer quantity = Req.integer(body, "quantity");
-        if (quantity != null) {
-            if (quantity < 1 || quantity > 99) throw BizException.bad("数量须为1-99");
-            item.setQuantity(quantity);
-        }
-        if (body.containsKey("remark")) item.setRemark(Req.str(body, "remark"));
-        item.setVersion((item.getVersion() == null ? 1 : item.getVersion()) + 1);
-        core.cartItems().updateById(item);
+        if (quantity != null && (quantity < 1 || quantity > 99)) throw BizException.bad("数量须为1-99");
+        String remark = body.containsKey("remark") ? Req.str(body, "remark") : item.getRemark();
+        if (remark != null && remark.length() > 200) throw BizException.bad("备注不能超过200个字符");
+        int newQty = quantity == null ? item.getQuantity() : quantity;
+        // Atomic optimistic lock: only the request carrying the current version wins.
+        int updated = core.cartItems().update(null,
+                new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<CartItem>()
+                        .eq("id", itemId).eq("version", version)
+                        .set("quantity", newQty).set("remark", remark)
+                        .setSql("version = version + 1"));
+        if (updated == 0) throw BizException.conflict("数据已更新，请刷新后重试");
+        item = core.cartItems().selectById(itemId);
         core.pusher().push(id, "CART_CHANGED");
         return ApiResponse.ok(Views.cartItem(item, core.dishes().selectById(item.getDishId()),
                 core.specs().selectById(item.getSpecId())));
@@ -409,6 +432,22 @@ public class RoomController {
         CartItem item = ownCartItem(id, itemId, userId);
         if (version != null && !version.equals(item.getVersion()))
             throw BizException.conflict("数据已更新，请刷新后重试");
+        core.cartItems().deleteById(itemId);
+        core.pusher().push(id, "CART_CHANGED");
+        return ApiResponse.ok();
+    }
+
+    /** Room owner can remove a public dish (e.g. it went off-sale and blocks checkout). */
+    @DeleteMapping("/{id}/cart/public-items/{itemId}")
+    public ApiResponse<Object> deletePublicCartItem(@PathVariable Long id, @PathVariable Long itemId) {
+        Long userId = core.currentUserId();
+        GroupRoom room = core.roomOr404(id);
+        core.requireMember(id, userId);
+        core.requireOrdering(room);
+        if (!room.getOwnerId().equals(userId)) throw BizException.forbidden();
+        CartItem item = core.cartItems().selectById(itemId);
+        if (item == null || !item.getRoomId().equals(id) || !Boolean.TRUE.equals(item.getPublicItem()))
+            throw BizException.notFound("公共菜品不存在");
         core.cartItems().deleteById(itemId);
         core.pusher().push(id, "CART_CHANGED");
         return ApiResponse.ok();
@@ -444,6 +483,12 @@ public class RoomController {
     @Transactional
     public ApiResponse<Object> vote(@PathVariable Long id, @PathVariable Long pid,
                                     @RequestBody Map<String, Object> body) {
+        synchronized (("vote-" + pid).intern()) {
+            return doVote(id, pid, body);
+        }
+    }
+
+    private ApiResponse<Object> doVote(Long id, Long pid, Map<String, Object> body) {
         Long userId = core.currentUserId();
         GroupRoom room = core.roomOr404(id);
         core.requireMember(id, userId);
@@ -591,18 +636,22 @@ public class RoomController {
     public Map<String, Object> orderData(OrderMaster o, Long viewerId) {
         core.checkOrderTimeouts(o);
         o = core.orders().selectById(o.getId());
+        SysUser viewer = core.users().selectById(viewerId);
+        boolean seeAll = o.getOwnerId().equals(viewerId)
+                || (viewer != null && "ADMIN".equals(viewer.getRole()));
         List<Map<String, Object>> items = new ArrayList<>();
         for (OrderItem i : core.orderItems().selectList(new LambdaQueryWrapper<OrderItem>()
                 .eq(OrderItem::getOrderId, o.getId()).orderByAsc(OrderItem::getId))) {
+            // Privacy: members only see their own + public dishes, consistent
+            // with the ordering phase (others' personal dishes stay hidden).
+            if (!seeAll && i.getOwnerId() != null && !i.getOwnerId().equals(viewerId)) continue;
             Map<String, Object> v = Views.orderItem(i);
             v.put("ownerName", i.getOwnerId() == null ? "公共菜品" : core.nickname(i.getOwnerId()));
             items.add(v);
         }
         List<Map<String, Object>> shareViews = new ArrayList<>();
         Map<String, Object> myShare = null;
-        SysUser viewer = core.users().selectById(viewerId);
-        boolean seeAllShares = o.getOwnerId().equals(viewerId)
-                || (viewer != null && "ADMIN".equals(viewer.getRole()));
+        boolean seeAllShares = seeAll;
         for (OrderShare s : core.sharesOf(o.getId())) {
             Map<String, Object> v = Views.share(s, core.nickname(s.getUserId()));
             if (seeAllShares || s.getUserId().equals(viewerId)) shareViews.add(v);

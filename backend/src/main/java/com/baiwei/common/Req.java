@@ -22,8 +22,14 @@ public final class Req {
     public static Long lng(Map<String, Object> m, String k) {
         Object v = m == null ? null : m.get(k);
         if (v == null) return null;
-        try { return v instanceof Number n ? n.longValue() : Long.valueOf(String.valueOf(v).trim()); }
-        catch (Exception e) { throw BizException.bad(k + "格式不正确"); }
+        try {
+            if (v instanceof Number n) {
+                // Reject fractional ids like 1.9 instead of silently truncating.
+                if (n.doubleValue() != Math.floor(n.doubleValue())) throw new NumberFormatException();
+                return n.longValue();
+            }
+            return Long.valueOf(String.valueOf(v).trim());
+        } catch (Exception e) { throw BizException.bad(k + "格式不正确"); }
     }
     public static Long requireLng(Map<String, Object> m, String k, String label) {
         Long v = lng(m, k);
@@ -33,8 +39,13 @@ public final class Req {
     public static Integer integer(Map<String, Object> m, String k) {
         Object v = m == null ? null : m.get(k);
         if (v == null) return null;
-        try { return v instanceof Number n ? n.intValue() : Integer.valueOf(String.valueOf(v).trim()); }
-        catch (Exception e) { throw BizException.bad(k + "格式不正确"); }
+        try {
+            if (v instanceof Number n) {
+                if (n.doubleValue() != Math.floor(n.doubleValue())) throw new NumberFormatException();
+                return n.intValue();
+            }
+            return Integer.valueOf(String.valueOf(v).trim());
+        } catch (Exception e) { throw BizException.bad(k + "格式不正确"); }
     }
     public static BigDecimal decimal(Map<String, Object> m, String k) {
         Object v = m == null ? null : m.get(k);
@@ -46,7 +57,11 @@ public final class Req {
         Object v = m == null ? null : m.get(k);
         if (v == null) return null;
         if (v instanceof Boolean b) return b;
-        return Boolean.valueOf(String.valueOf(v));
+        // Strict: 1/"yes" must not silently become false (e.g. an oppose vote).
+        String s = String.valueOf(v).trim();
+        if ("true".equalsIgnoreCase(s)) return Boolean.TRUE;
+        if ("false".equalsIgnoreCase(s)) return Boolean.FALSE;
+        throw BizException.bad(k + "须为布尔值");
     }
     public static LocalDateTime dateTime(Map<String, Object> m, String k) {
         String v = str(m, k);

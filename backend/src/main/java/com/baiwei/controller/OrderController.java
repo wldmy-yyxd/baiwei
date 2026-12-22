@@ -113,24 +113,50 @@ public class OrderController {
         if (item == null || !item.getOrderId().equals(id)) throw BizException.bad("订单项不存在");
         if (!Boolean.TRUE.equals(item.getPublicItem()) && !userId.equals(item.getOwnerId()))
             throw BizException.forbidden();
+        // Creator must be an actual payer of this order (admins handle, not create).
+        Long myShare = core.shares().selectCount(new LambdaQueryWrapper<OrderShare>()
+                .eq(OrderShare::getOrderId, id).eq(OrderShare::getUserId, userId));
+        if (myShare == null || myShare == 0) throw BizException.forbidden();
+        // One open after-sale per order item: prevents duplicate-ticket flooding.
+        Long open = core.afterSales().selectCount(new LambdaQueryWrapper<AfterSale>()
+                .eq(AfterSale::getOrderItemId, orderItemId)
+                .in(AfterSale::getStatus, "PENDING", "PROCESSING"));
+        if (open != null && open > 0) throw BizException.bad("该菜品已有处理中的售后申请，请勿重复提交");
         List<MultipartFile> files = images == null ? List.of()
                 : images.stream().filter(f -> f != null && !f.isEmpty()).toList();
         if (files.size() > 3) throw BizException.bad("最多上传3张图片");
+        // Validate ALL images first (magic bytes + real decode), re-encode to
+        // strip EXIF/metadata, and clean up on any failure: no orphan files,
+        // no disguised non-image content hosted under /uploads.
+        List<java.awt.image.BufferedImage> decoded = new ArrayList<>();
+        List<String> formats = new ArrayList<>();
+        for (MultipartFile f : files) {
+            if (f.getSize() > 5L * 1024 * 1024) throw BizException.bad("每张图片不能超过5MB");
+            byte[] bytes = f.getBytes();
+            String fmt = null;
+            if (bytes.length > 3 && (bytes[0] & 0xFF) == 0xFF && (bytes[1] & 0xFF) == 0xD8 && (bytes[2] & 0xFF) == 0xFF) fmt = "jpg";
+            else if (bytes.length > 8 && (bytes[0] & 0xFF) == 0x89 && bytes[1] == 'P' && bytes[2] == 'N' && bytes[3] == 'G') fmt = "png";
+            if (fmt == null) throw BizException.bad("仅支持JPG/PNG图片");
+            java.awt.image.BufferedImage img = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(bytes));
+            if (img == null) throw BizException.bad("图片文件已损坏或格式不正确");
+            decoded.add(img); formats.add(fmt);
+        }
         List<String> saved = new ArrayList<>();
         Path dir = Paths.get(uploadDir).toAbsolutePath();
         Files.createDirectories(dir);
-        for (MultipartFile f : files) {
-            String name = f.getOriginalFilename() == null ? "" : f.getOriginalFilename().toLowerCase();
-            String ext = name.endsWith(".jpg") || name.endsWith(".jpeg") ? ".jpg"
-                    : name.endsWith(".png") ? ".png" : null;
-            String contentType = f.getContentType() == null ? "" : f.getContentType().toLowerCase();
-            boolean mimeOk = contentType.equals("image/jpeg") || contentType.equals("image/png")
-                    || contentType.equals("image/jpg");
-            if (ext == null || !mimeOk) throw BizException.bad("仅支持JPG/PNG图片");
-            if (f.getSize() > 5L * 1024 * 1024) throw BizException.bad("每张图片不能超过5MB");
-            String fileName = UUID.randomUUID().toString().replace("-", "") + ext;
-            f.transferTo(dir.resolve(fileName).toFile());
-            saved.add("/uploads/" + fileName);
+        try {
+            for (int i = 0; i < decoded.size(); i++) {
+                String fileName = UUID.randomUUID().toString().replace("-", "") + "." + formats.get(i);
+                Path target = dir.resolve(fileName);
+                if (!javax.imageio.ImageIO.write(decoded.get(i), formats.get(i), target.toFile()))
+                    throw new IOException("image encode failed");
+                saved.add("/uploads/" + fileName);
+            }
+        } catch (IOException | RuntimeException e) {
+            for (String s : saved) {
+                try { Files.deleteIfExists(dir.resolve(s.substring("/uploads/".length()))); } catch (IOException ignored) {}
+            }
+            throw e;
         }
         AfterSale a = new AfterSale();
         a.setOrderId(id); a.setOrderItemId(orderItemId); a.setUserId(userId);

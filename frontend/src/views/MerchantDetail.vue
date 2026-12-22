@@ -27,8 +27,14 @@ function openAi() {
   aiRef.value?.open()
 }
 // 购物车在房间里：首次加入时自动建一个 AI 配菜房间，之后复用
+let ensureRoomPromise: Promise<number> | null = null
 async function ensureRoom(people = 4, budget = 300) {
   if (aiRoomId.value) return aiRoomId.value
+  if (ensureRoomPromise) return ensureRoomPromise
+  ensureRoomPromise = doEnsureRoom(people, budget)
+  try { return await ensureRoomPromise } finally { ensureRoomPromise = null }
+}
+async function doEnsureRoom(people = 4, budget = 300) {
   const types = merchant.value?.diningTypes || []
   const diningType = (Array.isArray(types) ? types : String(types).split(/[,，、]/)).includes('TAKEAWAY') && !(Array.isArray(types) ? types : String(types).split(/[,，、]/)).includes('DINE_IN') ? 'TAKEAWAY' : 'DINE_IN'
   const d = new Date(Date.now() + 2 * 3600e3); const pad = (n: number) => String(n).padStart(2, '0')
@@ -40,16 +46,22 @@ async function ensureRoom(people = 4, budget = 300) {
   aiRoomId.value = room.id
   return room.id
 }
-async function aiAdd(it: any) {
-  const roomId = await ensureRoom()
-  await roomApi.addCart(roomId, { dishId: it.dishId, specId: it.specId, quantity: it.quantity || 1 })
-  ElMessage.success(`已加入购物车：${it.dishName}（房间邀请码可邀好友一起点）`)
+async function aiAdd(it: any, done?: () => void) {
+  try {
+    const roomId = await ensureRoom()
+    await roomApi.addCart(roomId, { dishId: it.dishId, specId: it.specId, quantity: it.quantity || 1 })
+    ElMessage.success(`已加入购物车：${it.dishName}（房间邀请码可邀好友一起点）`)
+  } catch { aiRoomId.value = null /* stale room: rebuild next time */ }
+  finally { done?.() }
 }
-async function aiAddAll(items: any[]) {
-  const roomId = await ensureRoom()
-  for (const it of items) await roomApi.addCart(roomId, { dishId: it.dishId, specId: it.specId, quantity: it.quantity || 1 })
-  ElMessage.success('整桌已加入购物车，正在进入房间')
-  router.push(`/rooms/${roomId}`)
+async function aiAddAll(items: any[], done?: () => void) {
+  try {
+    const roomId = await ensureRoom()
+    for (const it of items) await roomApi.addCart(roomId, { dishId: it.dishId, specId: it.specId, quantity: it.quantity || 1 })
+    ElMessage.success('整桌已加入购物车，正在进入房间')
+    router.push(`/rooms/${roomId}`)
+  } catch { /* http 拦截器已提示；已加入的菜品保留在房间购物车 */ }
+  finally { done?.() }
 }
 </script>
 <template>

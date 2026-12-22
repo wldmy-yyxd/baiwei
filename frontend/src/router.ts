@@ -22,7 +22,9 @@ const router = createRouter({
 })
 router.beforeEach(to => {
   const token = localStorage.getItem('bw_token')
-  const user = JSON.parse(localStorage.getItem('bw_user') || 'null')
+  let user: any = null
+  try { user = JSON.parse(localStorage.getItem('bw_user') || 'null') }
+  catch { localStorage.removeItem('bw_token'); localStorage.removeItem('bw_user') }
   if (to.meta.auth && !token) return { path: '/login', query: { redirect: to.fullPath } }
   if (to.meta.role && user?.role !== to.meta.role) return '/'
   if ((to.path === '/login' || to.path === '/register') && token) return '/'

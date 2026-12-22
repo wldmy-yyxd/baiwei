@@ -3,6 +3,7 @@ package com.baiwei.controller;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baiwei.common.ApiResponse;
 import com.baiwei.common.BizException;
+import com.baiwei.common.RateLimiter;
 import com.baiwei.common.Req;
 import com.baiwei.config.JwtUtil;
 import com.baiwei.config.TokenBlacklist;
@@ -29,9 +30,15 @@ public class AuthController {
     private final JwtUtil jwt;
     private final TokenBlacklist blacklist;
     private final PasswordEncoder encoder;
+    private final RateLimiter rateLimiter;
+    /** Precomputed hash so unknown usernames cost the same BCrypt time (anti-enumeration). */
+    private final String dummyHash;
 
-    public AuthController(CoreService core, JwtUtil jwt, TokenBlacklist blacklist, PasswordEncoder encoder) {
+    public AuthController(CoreService core, JwtUtil jwt, TokenBlacklist blacklist, PasswordEncoder encoder,
+                          RateLimiter rateLimiter) {
         this.core = core; this.jwt = jwt; this.blacklist = blacklist; this.encoder = encoder;
+        this.rateLimiter = rateLimiter;
+        this.dummyHash = encoder.encode("dummy-password-for-timing");
     }
 
     public static void validateUsername(String username) {
@@ -45,7 +52,10 @@ public class AuthController {
     }
 
     @PostMapping("/auth/register")
-    public ApiResponse<Object> register(@RequestBody Map<String, Object> body) {
+    public ApiResponse<Object> register(@RequestBody Map<String, Object> body, HttpServletRequest req) {
+        // Anti bulk-registration (which would also multiply AI quota): per-IP cap.
+        rateLimiter.check("register:ip:" + RateLimiter.clientIp(req), 30, 3600_000L,
+                "注册过于频繁，请稍后再试");
         String username = Req.requireStr(body, "username", "用户名");
         String password = Req.requireStr(body, "password", "密码");
         validateUsername(username);
@@ -56,6 +66,7 @@ public class AuthController {
         u.setUsername(username);
         u.setPassword(encoder.encode(password));
         String nickname = Req.str(body, "nickname");
+        if (nickname != null && nickname.length() > 50) throw BizException.bad("昵称不能超过50个字符");
         u.setNickname(nickname == null || nickname.isBlank() ? username : nickname);
         u.setRole("USER"); u.setTaste("ANY"); u.setEnabled(true); u.setFailCount(0);
         core.users().insert(u);
@@ -63,11 +74,16 @@ public class AuthController {
     }
 
     @PostMapping("/auth/login")
-    public ApiResponse<Object> login(@RequestBody Map<String, Object> body) {
+    public ApiResponse<Object> login(@RequestBody Map<String, Object> body, HttpServletRequest req) {
         String username = Req.requireStr(body, "username", "用户名");
         String password = Req.requireStr(body, "password", "密码");
+        rateLimiter.check("login:ip:" + RateLimiter.clientIp(req), 60, 600_000L,
+                "登录尝试过于频繁，请稍后再试");
         SysUser u = core.users().selectOne(new LambdaQueryWrapper<SysUser>().eq(SysUser::getUsername, username));
-        if (u == null) throw BizException.bad("用户名或密码错误");
+        if (u == null) {
+            encoder.matches(password, dummyHash); // equalize timing, avoid username enumeration
+            throw BizException.bad("用户名或密码错误");
+        }
         if (!Boolean.TRUE.equals(u.getEnabled())) throw new BizException(403, "账号已被停用，请联系管理员");
         LocalDateTime now = LocalDateTime.now();
         if (u.getLockUntil() != null && now.isBefore(u.getLockUntil())) {
@@ -75,20 +91,42 @@ public class AuthController {
             throw BizException.bad("账号已锁定，请" + minutes + "分钟后再试");
         }
         if (!encoder.matches(password, u.getPassword())) {
-            int fails = (u.getFailCount() == null ? 0 : u.getFailCount()) + 1;
-            u.setFailCount(fails);
+            // Atomic increment: concurrent wrong-password requests cannot each
+            // read the same failCount and overwrite each other to dodge lockout.
+            core.users().update(null, new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<SysUser>()
+                    .eq("id", u.getId()).setSql("fail_count = COALESCE(fail_count,0) + 1"));
+            SysUser fresh = core.users().selectById(u.getId());
+            int fails = fresh == null || fresh.getFailCount() == null ? 1 : fresh.getFailCount();
             if (fails >= 5) {
-                u.setLockUntil(now.plusMinutes(15));
-                core.users().updateById(u);
+                core.users().update(null, new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<SysUser>()
+                        .eq("id", u.getId()).set("lock_until", now.plusMinutes(15)).set("fail_count", 0));
                 throw BizException.bad("连续登录失败5次，账号已锁定15分钟");
             }
-            core.users().updateById(u);
             throw BizException.bad("用户名或密码错误");
         }
         u.setFailCount(0);
         u.setLockUntil(null);
         core.users().updateById(u);
         return ApiResponse.ok(Map.of("token", jwt.create(u), "user", Views.user(u)));
+    }
+
+    @PutMapping("/users/me/password")
+    public ApiResponse<Object> changePassword(@RequestBody Map<String, Object> body, HttpServletRequest req) {
+        SysUser u = core.currentUser();
+        String oldPw = Req.requireStr(body, "oldPassword", "原密码");
+        String newPw = Req.requireStr(body, "newPassword", "新密码");
+        validatePassword(newPw);
+        if (!encoder.matches(oldPw, u.getPassword())) throw BizException.bad("原密码不正确");
+        u.setPassword(encoder.encode(newPw));
+        core.users().updateById(u);
+        // Revoke the current token so a leaked old token dies with the password change.
+        String header = req.getHeader("Authorization");
+        if (header != null && header.startsWith("Bearer ")) {
+            String token = header.substring(7).trim();
+            blacklist.revoke(token, jwt.expiryMillis(token));
+        }
+        core.audit(u.getId(), "CHANGE_PASSWORD", "user:" + u.getId(), "SUCCESS");
+        return ApiResponse.ok(Map.of("message", "密码已修改，请重新登录"));
     }
 
     @PostMapping("/auth/logout")

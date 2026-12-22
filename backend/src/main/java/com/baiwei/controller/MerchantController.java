@@ -217,7 +217,7 @@ public class MerchantController {
         Merchant m = core.myMerchant();
         List<OrderMaster> list = core.orders().selectList(new LambdaQueryWrapper<OrderMaster>()
                 .eq(OrderMaster::getMerchantId, m.getId())
-                .in(OrderMaster::getPayStatus, "PAID", "MERCHANT_TIMEOUT")
+                .in(OrderMaster::getPayStatus, "PAID", "MERCHANT_TIMEOUT", "CLOSED")
                 .orderByDesc(OrderMaster::getId));
         List<Map<String, Object>> rs = new ArrayList<>();
         for (OrderMaster o : list) {
@@ -238,8 +238,10 @@ public class MerchantController {
         if (o == null) throw BizException.notFound("订单不存在");
         if (!o.getMerchantId().equals(m.getId())) throw BizException.forbidden();
         core.checkOrderTimeouts(o);
-        if (!Set.of("PAID", "MERCHANT_TIMEOUT").contains(o.getPayStatus()))
-            throw BizException.forbidden(); // merchant only sees fully-paid orders
+        // Merchant sees fully-paid orders plus closed ones (e.g. own rejections
+        // for history); unpaid/partial orders stay invisible.
+        if (!Set.of("PAID", "MERCHANT_TIMEOUT", "CLOSED").contains(o.getPayStatus()))
+            throw BizException.forbidden();
         return core.orders().selectById(id);
     }
 
@@ -272,9 +274,13 @@ public class MerchantController {
         OrderMaster o = ownOrder(id);
         if (!PureLogic.canFulfill(o.getFulfillStatus(), "COOKING"))
             throw BizException.bad("订单当前状态不允许接单（" + o.getFulfillStatus() + "）");
-        o.setFulfillStatus("COOKING");
-        o.setPayStatus("PAID");
-        core.orders().updateById(o);
+        int claimed = core.orders().update(null,
+                new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<OrderMaster>()
+                        .eq("id", id).eq("fulfill_status", o.getFulfillStatus())
+                        .in("pay_status", "PAID", "MERCHANT_TIMEOUT")
+                        .set("fulfill_status", "COOKING").set("pay_status", "PAID"));
+        if (claimed == 0) throw BizException.bad("订单状态已变化，请刷新后重试");
+        o.setFulfillStatus("COOKING"); o.setPayStatus("PAID");
         for (OrderShare s : core.sharesOf(id))
             core.notify(s.getUserId(), "ORDER_ACCEPTED", "商家已接单", "订单 " + o.getOrderNo() + " 已接单，制作中");
         core.audit(core.currentUserId(), "ACCEPT_ORDER", "order:" + id, "SUCCESS");
@@ -290,9 +296,13 @@ public class MerchantController {
         if (reason.length() < 5 || reason.length() > 200) throw BizException.bad("拒单原因须为5-200字");
         if (!PureLogic.canFulfill(o.getFulfillStatus(), "REJECTED"))
             throw BizException.bad("订单当前状态不允许拒单（" + o.getFulfillStatus() + "）");
-        o.setFulfillStatus("REJECTED");
-        o.setRejectReason(reason);
-        core.orders().updateById(o);
+        int claimed = core.orders().update(null,
+                new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<OrderMaster>()
+                        .eq("id", id).eq("fulfill_status", o.getFulfillStatus())
+                        .in("pay_status", "PAID", "MERCHANT_TIMEOUT")
+                        .set("fulfill_status", "REJECTED").set("reject_reason", reason));
+        if (claimed == 0) throw BizException.bad("订单状态已变化，请刷新后重试");
+        o.setFulfillStatus("REJECTED"); o.setRejectReason(reason);
         core.closeOrder(o, "商家拒单：" + reason); // pay CLOSED + simulated revoke + stock release
         core.audit(core.currentUserId(), "REJECT_ORDER", "order:" + id, "SUCCESS");
         return ApiResponse.ok(orderDetail(core.orders().selectById(id)));
@@ -303,9 +313,12 @@ public class MerchantController {
         OrderMaster o = ownOrder(id);
         if (!PureLogic.canFulfill(o.getFulfillStatus(), "COMPLETED"))
             throw BizException.bad("订单当前状态不允许完成（" + o.getFulfillStatus() + "）");
-        o.setFulfillStatus("COMPLETED");
-        o.setCompletedTime(LocalDateTime.now());
-        core.orders().updateById(o);
+        int claimed = core.orders().update(null,
+                new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<OrderMaster>()
+                        .eq("id", id).eq("fulfill_status", o.getFulfillStatus())
+                        .set("fulfill_status", "COMPLETED").set("completed_time", LocalDateTime.now()));
+        if (claimed == 0) throw BizException.bad("订单状态已变化，请刷新后重试");
+        o.setFulfillStatus("COMPLETED"); o.setCompletedTime(LocalDateTime.now());
         for (OrderShare s : core.sharesOf(id))
             core.notify(s.getUserId(), "ORDER_COMPLETED", "订单已完成", "订单 " + o.getOrderNo() + " 已完成");
         core.audit(core.currentUserId(), "COMPLETE_ORDER", "order:" + id, "SUCCESS");
