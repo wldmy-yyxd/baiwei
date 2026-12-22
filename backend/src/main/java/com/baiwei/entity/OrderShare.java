@@ -12,6 +12,7 @@ public class OrderShare {
     private BigDecimal discountAmount;
     private BigDecimal tailAmount;
     private String payStatus;
+    private Long payerId; // actual payer; null until paid, may differ from userId (代付)
     private LocalDateTime createdAt;
     public Long getId() { return id; }
     public void setId(Long id) { this.id = id; }
@@ -27,6 +28,8 @@ public class OrderShare {
     public void setTailAmount(BigDecimal tailAmount) { this.tailAmount = tailAmount; }
     public String getPayStatus() { return payStatus; }
     public void setPayStatus(String payStatus) { this.payStatus = payStatus; }
+    public Long getPayerId() { return payerId; }
+    public void setPayerId(Long payerId) { this.payerId = payerId; }
     public LocalDateTime getCreatedAt() { return createdAt; }
     public void setCreatedAt(LocalDateTime createdAt) { this.createdAt = createdAt; }
 }

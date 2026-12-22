@@ -77,7 +77,8 @@ CREATE TABLE IF NOT EXISTS order_item (
 CREATE TABLE IF NOT EXISTS order_share (
   id BIGINT PRIMARY KEY AUTO_INCREMENT, order_id BIGINT NOT NULL, user_id BIGINT NOT NULL,
   amount DECIMAL(10,2) NOT NULL, discount_amount DECIMAL(10,2) NOT NULL DEFAULT 0,
-  tail_amount DECIMAL(10,2) NOT NULL DEFAULT 0, pay_status VARCHAR(20) NOT NULL DEFAULT 'UNPAID', created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  tail_amount DECIMAL(10,2) NOT NULL DEFAULT 0, pay_status VARCHAR(20) NOT NULL DEFAULT 'UNPAID',
+  payer_id BIGINT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY uk_order_user (order_id, user_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 CREATE TABLE IF NOT EXISTS payment_record (
@@ -116,3 +117,4 @@ CREATE TABLE IF NOT EXISTS audit_log (
 
 -- Migration for existing databases (errors ignored on re-run via continue-on-error)
 ALTER TABLE order_item ADD COLUMN stock_deducted INT NOT NULL DEFAULT 0;
+ALTER TABLE order_share ADD COLUMN payer_id BIGINT NULL;

@@ -6,7 +6,7 @@
 流程：管理员登录 -> 商家登录 -> user1/2/3 登录(失败则注册新用户)
      -> user1 建房间 -> user2/3 邀请码加入 -> 各自加个人菜品
      -> 发起公共提议 -> 投票通过 -> 结算预览 -> 锁定(PERSONAL 分摊)
-     -> 三人模拟支付 -> 商家接单 -> 商家完成 -> 查订单状态
+     -> 三人在线支付 -> 商家接单 -> 商家完成 -> 查订单状态
 
 用法（Windows / Linux 均可）：
     python scripts/smoke_test.py
@@ -217,12 +217,12 @@ def main():
          f"账单数={len(shares)} 合计={share_sum} 应付={order_total} "
          f"payStatus={order_obj.get('payStatus')} fulfillStatus={order_obj.get('fulfillStatus')}")
 
-    # 11) 三人模拟支付（含一次重复支付幂等检查）
+    # 11) 三人在线支付（含一次重复支付幂等检查）
     for name, token, _u in users:
         resp = req("POST", f"/orders/{order_id}/pay", token=token,
                    body={"idempotencyKey": uuid.uuid4().hex})
         pay = data(resp)
-        step(f"{name} 模拟支付", ok(resp),
+        step(f"{name} 在线支付", ok(resp),
              f"流水={pay.get('paymentNo')} 金额={pay.get('amount')} 状态={pay.get('status')}")
     resp = req("POST", f"/orders/{order_id}/pay", token=users[0][1],
                body={"idempotencyKey": uuid.uuid4().hex})

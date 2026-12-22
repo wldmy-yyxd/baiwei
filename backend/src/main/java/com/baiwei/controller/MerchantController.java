@@ -255,7 +255,7 @@ public class MerchantController {
         }
         List<Map<String, Object>> shareViews = new ArrayList<>();
         for (OrderShare s : core.sharesOf(o.getId()))
-            shareViews.add(Views.share(s, core.nickname(s.getUserId())));
+            shareViews.add(Views.share(s, core.nickname(s.getUserId()), s.getPayerId() == null ? null : core.nickname(s.getPayerId())));
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("order", Views.order(o));
         data.put("items", items);

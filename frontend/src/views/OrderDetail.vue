@@ -14,6 +14,9 @@ const files = ref<File[]>([]); const asSubmitting = ref(false)
 let timer: any = null
 const order = computed(() => data.value?.order)
 const myShare = computed(() => data.value?.myShare || (data.value?.shares || []).find((s: any) => s.userId === store.user?.id))
+const unpaidShares = computed(() => (data.value?.shares || []).filter((s: any) => s.payStatus !== 'PAID'))
+const unpaidTotal = computed(() => unpaidShares.value.reduce((sum: number, s: any) => sum + Number(s.amount || 0), 0))
+const canPay = computed(() => !!myShare.value && ['UNPAID', 'PARTIAL'].includes(order.value?.payStatus))
 const payDeadline = computed(() => order.value?.payDeadline || (order.value?.createdAt ? new Date(new Date(String(order.value.createdAt).replace(' ', 'T')).getTime() + 15 * 60e3).toISOString() : ''))
 async function load() {
   data.value = await orderApi.detail(id)
@@ -22,13 +25,49 @@ async function load() {
 onMounted(async () => { await load(); timer = setInterval(() => now.value = Date.now(), 1000) })
 onBeforeUnmount(() => clearInterval(timer))
 async function pay() {
-  await ElMessageBox.confirm(`确认模拟支付我的账单 ${money(myShare.value.amount)} 吗？`, '模拟支付', { confirmButtonText: '确认支付' })
+  try {
+    await ElMessageBox.confirm(`确认支付我的账单 ${money(myShare.value.amount)} 吗？`, '在线支付', { confirmButtonText: '确认支付' })
+  } catch { return }
   paying.value = true
   try {
     const r: any = await orderApi.pay(id, 'pay-' + id + '-' + store.user?.id)
     ElMessage.success(`支付成功，支付单号 ${r.paymentNo || ''}，金额 ${money(r.amount)}`)
     await load()
-  } finally { paying.value = false }
+  } catch { await load() } finally { paying.value = false }
+}
+async function payFor(row: any) {
+  try {
+    await ElMessageBox.confirm(
+      `确认替 ${row.nickname} 支付账单 ${money(row.amount)} 吗？支付后该账单标记为已由你代付。`,
+      '帮他付', { confirmButtonText: '确认代付' })
+  } catch { return }
+  paying.value = true
+  try {
+    const r: any = await orderApi.payFor(id, row.userId, 'payfor-' + id + '-' + store.user?.id + '-' + row.userId)
+    ElMessage.success(`已替 ${row.nickname} 支付 ${money(r.amount)}`)
+    await load()
+  } catch { await load() } finally { paying.value = false }
+}
+async function payAll() {
+  const lines = unpaidShares.value
+    .map((s: any) => `${s.userId === store.user?.id ? '我' : s.nickname} ${money(s.amount)}`)
+    .join('、')
+  try {
+    await ElMessageBox.confirm(
+      `一次付清全桌未付账单：${lines}，合计 ${money(unpaidTotal.value)}。已付成员不会重复扣款，确认支付吗？`,
+      '一次付清全桌', { confirmButtonText: '确认付清' })
+  } catch { return }
+  paying.value = true
+  try {
+    const r: any = await orderApi.payAll(id, 'payall-' + id + '-' + store.user?.id + '-' + Date.now())
+    ElMessage.success(`已付清全桌 ${r.count} 份账单，合计 ${money(r.totalAmount)}`)
+    await load()
+  } catch { await load() } finally { paying.value = false }
+}
+function paidLabel(row: any) {
+  if (row.payStatus !== 'PAID') return '待支付'
+  if (row.paidByOther) return `已支付（${row.payerId === store.user?.id ? '我' : row.payerNickname || '他人'}代付）`
+  return '已支付'
 }
 function onFiles(_f: any, list: any[]) {
   const raw = list.map(x => x.raw).filter(Boolean)
@@ -65,8 +104,11 @@ async function submitAfterSale() {
       <el-alert v-if="myShare && myShare.payStatus === 'UNPAID'" type="warning" show-icon :closable="false" style="margin-top:14px"
         :title="`我的账单 ${money(myShare.amount)} 待支付，剩余时间 ${countdownText(payDeadline, now)}（15 分钟内支付）`" />
       <div class="row" style="margin-top:16px">
-        <el-button v-if="myShare && myShare.payStatus === 'UNPAID'" type="primary" size="large" :loading="paying" @click="pay">模拟支付我的账单 {{ money(myShare.amount) }}</el-button>
-        <el-tag v-else-if="myShare" type="success" size="large">我的账单已支付 ✓</el-tag>
+        <el-button v-if="myShare && myShare.payStatus === 'UNPAID'" type="primary" size="large" :loading="paying" @click="pay">支付我的账单 {{ money(myShare.amount) }}</el-button>
+        <el-tag v-else-if="myShare" type="success" size="large">{{ myShare.paidByOther ? `我的账单已由${myShare.payerNickname || '他人'}代付 ✓` : '我的账单已支付 ✓' }}</el-tag>
+        <el-button v-if="canPay && unpaidShares.length > 1" type="warning" size="large" :loading="paying" @click="payAll">
+          一次付清全桌 {{ money(unpaidTotal) }}（{{ unpaidShares.length }} 人未付）
+        </el-button>
         <el-button size="large" @click="asVisible = true">申请售后</el-button>
         <el-button size="large" text @click="load">刷新</el-button>
       </div>
@@ -97,7 +139,19 @@ async function submitAfterSale() {
         <el-table-column label="应付金额"><template #default="{ row }"><b>{{ money(row.amount) }}</b></template></el-table-column>
         <el-table-column label="优惠"><template #default="{ row }">{{ money(row.discountAmount) }}</template></el-table-column>
         <el-table-column label="尾差"><template #default="{ row }">{{ money(row.tailAmount) }}</template></el-table-column>
-        <el-table-column label="支付状态"><template #default="{ row }"><el-tag :type="row.payStatus === 'PAID' ? 'success' : 'warning'">{{ row.payStatus === 'PAID' ? '已支付' : '待支付' }}</el-tag></template></el-table-column>
+        <el-table-column label="支付状态" min-width="150">
+          <template #default="{ row }">
+            <el-tag :type="row.payStatus === 'PAID' ? 'success' : 'warning'">{{ paidLabel(row) }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column v-if="canPay" label="操作" width="110">
+          <template #default="{ row }">
+            <el-button v-if="row.payStatus !== 'PAID' && row.userId !== store.user?.id"
+              type="primary" plain size="small" :loading="paying" @click="payFor(row)">帮他付</el-button>
+            <el-button v-else-if="row.payStatus !== 'PAID'"
+              type="primary" plain size="small" :loading="paying" @click="pay">付款</el-button>
+          </template>
+        </el-table-column>
       </el-table>
     </div>
 

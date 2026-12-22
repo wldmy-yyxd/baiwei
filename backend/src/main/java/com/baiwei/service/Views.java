@@ -101,14 +101,17 @@ public final class Views {
                 "ownerId", i.getOwnerId(), "publicItem", Boolean.TRUE.equals(i.getPublicItem()));
     }
 
-    public static Map<String, Object> share(OrderShare s, String nickname) {
+    public static Map<String, Object> share(OrderShare s, String nickname, String payerNickname) {
         return map("id", s.getId(), "orderId", s.getOrderId(), "userId", s.getUserId(), "nickname", nickname,
                 "amount", money(s.getAmount()), "discountAmount", money(s.getDiscountAmount()),
-                "tailAmount", money(s.getTailAmount()), "payStatus", s.getPayStatus());
+                "tailAmount", money(s.getTailAmount()), "payStatus", s.getPayStatus(),
+                "payerId", s.getPayerId(), "payerNickname", payerNickname,
+                "paidByOther", s.getPayerId() != null && !s.getPayerId().equals(s.getUserId()));
     }
 
     public static Map<String, Object> payment(PaymentRecord p) {
-        return map("id", p.getId(), "orderId", p.getOrderId(), "shareId", p.getShareId(), "userId", p.getUserId(),
+        return map("id", p.getId(), "orderId", p.getOrderId(), "shareId", p.getShareId(),
+                "userId", p.getUserId(), "payerId", p.getUserId(),
                 "paymentNo", p.getPaymentNo(), "amount", money(p.getAmount()), "status", p.getStatus(),
                 "payTime", Req.fmt(p.getPayTime()));
     }

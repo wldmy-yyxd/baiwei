@@ -4,6 +4,7 @@
 - 鉴权：`Authorization: Bearer <JWT>`，JWT 2 小时，claims: sub=userId, username, role(USER/MERCHANT/ADMIN)。
 - 金额 BigDecimal 两位小数 JSON 数字；时间 `yyyy-MM-dd HH:mm:ss` 字符串。
 - 分页参数 page(1起)/size，返回 `{records,total,page,size}`。
+- 运维监控：Druid 连接池监控页 `/druid`（不在 /api 下，自带登录，账号由环境变量 DRUID_LOGIN_USERNAME/PASSWORD 配置），看连接数、SQL 执行与慢查询。
 
 ## 枚举
 - role: USER / MERCHANT / ADMIN
@@ -15,7 +16,7 @@
 - payStatus: UNPAID(待支付) / PARTIAL(部分支付) / PAID(已支付) / CLOSED(已关闭) / MERCHANT_TIMEOUT(商家接单超时)
 - fulfillStatus: WAITING(待接单) / COOKING(制作中) / COMPLETED(已完成) / REJECTED(已拒绝)
 - sharePayStatus: UNPAID / PAID
-- paymentStatus: SUCCESS / REVOKED(模拟撤销)
+- paymentStatus: SUCCESS / REVOKED(退款)
 - afterSaleType: MISSING(少送)/WRONG(错送)/QUALITY(餐品质量)/OTHER(其他)；afterSaleStatus: PENDING/PROCESSING/DONE/REJECTED
 - taste: LIGHT/MILD/MEDIUM/HOT/ANY
 
@@ -72,14 +73,17 @@
 ### 结算与订单
 - GET /rooms/{id}/checkout-preview → {itemsTotal,publicTotal,packagingFee,discount(0),payableTotal,budget,overBudget,priceChanges:[{dishName,oldPrice,newPrice}],members:[{userId,nickname,personalTotal,publicShareAmount,packagingShare,estimatedPay}]}
 - POST /rooms/{id}/lock {splitType,confirmOverBudget,customAmounts?:[{userId,amount}],idempotencyKey?} → order（发起人；校验失败400且data.errors为菜品级错误数组，房间恢复拼单）
-- GET /orders/mine；GET /orders/{id} → {order,items:[快照],shares:[{userId,nickname,amount,discountAmount,tailAmount,payStatus}],myShare}
-- POST /orders/{id}/pay {idempotencyKey?} → {paymentNo,amount,payTime,status}（幂等：重复返回原结果）
+- GET /orders/mine；GET /orders/{id} → {order,items:[快照],shares:[{userId,nickname,amount,discountAmount,tailAmount,payStatus,payerId,payerNickname,paidByOther}]（成员可见全桌账单金额/状态/实际付款人，个人菜品明细仍仅本人可见）,myShare}
+- POST /orders/{id}/pay {idempotencyKey?} → {paymentNo,amount,payTime,status,payerId}（付自己的账单，幂等：重复返回原结果）
+- POST /orders/{id}/pay-for {targetUserId,idempotencyKey?} → 同上（代付：替本订单另一成员付整份账单；付款人须为本订单成员，金额以服务端账单为准不接受前端金额；目标已付返回409「该成员账单已支付」）
+- POST /orders/{id}/pay-all {idempotencyKey?} → {payments:[...],count,totalAmount}（一次付清全桌所有未付账单含自己，已付跳过不重复扣；同一订单锁+事务内完成；全桌已付清返回409）
 - POST /orders/{id}/after-sales（multipart: orderItemId,type,description,images[]≤3张JPG/PNG≤5MB）
 - GET /after-sales/mine
 
 ### AI（只读，限流10次/分钟/用户）
 - POST /ai/chat {message,roomId?} → {reply,toolUsed}
 - POST /ai/recommend {roomId} → {items:[{dishName,specName,price,quantity,subtotal,reason}],totalEstimate,note}
+- POST /ai/room-names {merchantId,plannedCount(2-8),diningType(DINE_IN/TAKEAWAY),extraRequirement?} → {names:[3个候选名],source(llm/rule)}（AI房间起名，只读；大模型输出经长度/去重/敏感词校验，不合格降级规则引擎按商家/菜系/人数/时段/场景组合）
 - GET /ai/history；DELETE /ai/history
 
 ### 通知

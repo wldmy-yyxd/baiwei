@@ -651,10 +651,13 @@ public class RoomController {
         }
         List<Map<String, Object>> shareViews = new ArrayList<>();
         Map<String, Object> myShare = null;
-        boolean seeAllShares = seeAll;
+        // All order members see every share's amount/status/payer so anyone
+        // can pay for an unpaid member (代付); personal dish details above
+        // stay private to their owner.
         for (OrderShare s : core.sharesOf(o.getId())) {
-            Map<String, Object> v = Views.share(s, core.nickname(s.getUserId()));
-            if (seeAllShares || s.getUserId().equals(viewerId)) shareViews.add(v);
+            Map<String, Object> v = Views.share(s, core.nickname(s.getUserId()),
+                    s.getPayerId() == null ? null : core.nickname(s.getPayerId()));
+            shareViews.add(v);
             if (s.getUserId().equals(viewerId)) myShare = v;
         }
         Map<String, Object> data = new LinkedHashMap<>();

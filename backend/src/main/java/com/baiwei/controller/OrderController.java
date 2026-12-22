@@ -90,6 +90,49 @@ public class OrderController {
         }
     }
 
+    /** Pay another member's share on their behalf (代付); amount is server-side. */
+    @PostMapping("/orders/{id}/pay-for")
+    public ApiResponse<Object> payFor(@PathVariable Long id,
+                                      @RequestBody Map<String, Object> body) {
+        Long userId = core.currentUserId();
+        OrderMaster o = accessibleOrder(id, userId);
+        core.checkOrderTimeouts(o);
+        Long targetUserId = Req.requireLng(body, "targetUserId", "代付成员");
+        try {
+            PaymentRecord p = core.payForOrder(id, userId, targetUserId,
+                    Req.str(body, "idempotencyKey"));
+            return ApiResponse.ok(Views.payment(p));
+        } catch (DataIntegrityViolationException e) {
+            throw BizException.conflict("该成员账单已支付，请勿重复支付");
+        }
+    }
+
+    /** Pay every still-unpaid share of the table in one go (一次付清全桌). */
+    @PostMapping("/orders/{id}/pay-all")
+    public ApiResponse<Object> payAll(@PathVariable Long id,
+                                      @RequestBody(required = false) Map<String, Object> body) {
+        Long userId = core.currentUserId();
+        OrderMaster o = accessibleOrder(id, userId);
+        core.checkOrderTimeouts(o);
+        String key = body == null ? null : Req.str(body, "idempotencyKey");
+        try {
+            List<PaymentRecord> ps = core.payAllOrder(id, userId, key);
+            List<Map<String, Object>> views = new ArrayList<>();
+            java.math.BigDecimal total = java.math.BigDecimal.ZERO;
+            for (PaymentRecord p : ps) {
+                views.add(Views.payment(p));
+                total = total.add(p.getAmount());
+            }
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("payments", views);
+            data.put("count", views.size());
+            data.put("totalAmount", SplitCalculator.money(total));
+            return ApiResponse.ok(data);
+        } catch (DataIntegrityViolationException e) {
+            throw BizException.conflict("账单状态已变化，请刷新后重试");
+        }
+    }
+
     @PostMapping("/orders/{id}/after-sales")
     public ApiResponse<Object> createAfterSale(@PathVariable Long id,
                                                @RequestParam Long orderItemId,

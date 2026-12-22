@@ -43,6 +43,9 @@ export const orderApi = {
   mine: () => http.get('/orders/mine'),
   detail: (id: any) => http.get(`/orders/${id}`),
   pay: (id: any, idempotencyKey: string) => http.post(`/orders/${id}/pay`, { idempotencyKey }),
+  payFor: (id: any, targetUserId: number, idempotencyKey: string) =>
+    http.post(`/orders/${id}/pay-for`, { targetUserId, idempotencyKey }),
+  payAll: (id: any, idempotencyKey: string) => http.post(`/orders/${id}/pay-all`, { idempotencyKey }),
   afterSale: (id: any, form: FormData) => http.post(`/orders/${id}/after-sales`, form, { headers: { 'Content-Type': 'multipart/form-data' } }),
   myAfterSales: () => http.get('/after-sales/mine'),
 }
@@ -51,6 +54,7 @@ export const aiApi = {
   chat: (message: string, roomId?: number) => http.post('/ai/chat', roomId ? { message, roomId } : { message }),
   recommend: (roomId: number, extraRequirement = '') => http.post('/ai/recommend', { roomId, extraRequirement }),
   recommendMerchant: (d: { merchantId: number; people: number; budget: number; preferences: string[]; extraRequirement?: string }) => http.post('/ai/recommend-merchant', d),
+  roomNames: (d: { merchantId: number; plannedCount: number; diningType: string; extraRequirement?: string }) => http.post('/ai/room-names', d),
   recommendPublic: (roomId: number, extraRequirement = '') => http.post('/ai/recommend-public', { roomId, extraRequirement }),
   checkoutAdvice: (roomId: number, splitType: string, extraRequirement = '') => http.post('/ai/checkout-advice', { roomId, splitType, extraRequirement }),
   orderAdvice: (orderId: number, question: string, extraRequirement = '') => http.post('/ai/order-advice', { orderId, question, extraRequirement }),

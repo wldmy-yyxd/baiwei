@@ -8,6 +8,40 @@ spring:
     username: ${DB_USERNAME:root}
     password: ${DB_PASSWORD:root}
     driver-class-name: com.mysql.cj.jdbc.Driver
+    # Druid connection pool (replaces Spring Boot default HikariCP):
+    # reuse DB connections instead of opening a new one per request,
+    # plus a monitoring page at /druid (see stat-view-servlet below).
+    type: com.alibaba.druid.pool.DruidDataSource
+    druid:
+      initial-size: 5
+      min-idle: 5
+      max-active: ${DB_POOL_MAX:20}
+      max-wait: 30000
+      time-between-eviction-runs-millis: 60000
+      min-evictable-idle-time-millis: 300000
+      validation-query: SELECT 1
+      test-while-idle: true
+      test-on-borrow: false
+      test-on-return: false
+      pool-prepared-statements: false
+      # stat = SQL/connection statistics for the monitoring page.
+      # wall (SQL-injection firewall) intentionally NOT enabled: the app
+      # already uses parameterized queries everywhere, and wall can
+      # false-positive on DDL init / batch updates.
+      filters: stat
+      stat-view-servlet:
+        enabled: true
+        url-pattern: /druid/*
+        # Monitoring page login (its own, separate from app accounts).
+        # Local demo defaults; MUST change via env vars for any
+        # non-local deployment, and change after the demo.
+        login-username: ${DRUID_LOGIN_USERNAME:admin}
+        login-password: ${DRUID_LOGIN_PASSWORD:druid123}
+        reset-enable: false
+      web-stat-filter:
+        enabled: true
+        url-pattern: /*
+        exclusions: "*.js,*.gif,*.jpg,*.png,*.css,*.ico,/druid/*"
   sql:
     init:
       mode: always

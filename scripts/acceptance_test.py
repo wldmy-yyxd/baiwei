@@ -444,7 +444,7 @@ def at06():
 
 def at07():
     c = Check()
-    # 注：15分钟超时关单/模拟撤销/释放库存需后端短超时配置或测试时钟，
+    # 注：15分钟超时关单/退款/释放库存需后端短超时配置或测试时钟，
     # 本脚本只验证部分支付状态；超时部分请改配置(payTimeout)后人工验证。
     _r, members, order_id = make_order(n=3)
     order, _i, _s = order_detail(order_id, members[0][1])

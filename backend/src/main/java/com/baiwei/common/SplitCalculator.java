@@ -12,18 +12,30 @@ import java.util.*;
  * pre-discount amount first, ties by join order, at most 0.01 per member per round.
  */
 public final class SplitCalculator {
-    private SplitCalculator() {}
+    private SplitCalculator() {
+    }
 
-    public record Member(long userId, BigDecimal personal, int joinOrder) {}
-    public record Result(long userId, BigDecimal amount, BigDecimal discountAmount, BigDecimal tailAmount) {}
+    public record Member(long userId, BigDecimal personal, int joinOrder) {
+    }
+
+    public record Result(long userId, BigDecimal amount, BigDecimal discountAmount, BigDecimal tailAmount) {
+    }
 
     public static BigDecimal money(BigDecimal v) {
         return (v == null ? BigDecimal.ZERO : v).setScale(2, RoundingMode.HALF_UP);
     }
-    static long cents(BigDecimal v) { return money(v).movePointRight(2).longValueExact(); }
-    static BigDecimal fromCents(long c) { return BigDecimal.valueOf(c, 2); }
 
-    /** Distribute totalCents equally over priority-ordered indices; first `remainder` get +1 cent. Returns cents per index and tail cents per index. */
+    static long cents(BigDecimal v) {
+        return money(v).movePointRight(2).longValueExact();
+    }
+
+    static BigDecimal fromCents(long c) {
+        return BigDecimal.valueOf(c, 2);
+    }
+
+    /**
+     * Distribute totalCents equally over priority-ordered indices; first `remainder` get +1 cent. Returns cents per index and tail cents per index.
+     */
     private static void distribute(long totalCents, List<Integer> priority, long[] out, long[] tail) {
         if (priority.isEmpty()) {
             if (totalCents != 0) throw new IllegalArgumentException("没有参与分摊的成员");
@@ -48,7 +60,9 @@ public final class SplitCalculator {
         return idx;
     }
 
-    /** PERSONAL: personal dishes own; public dishes shared by participants; packaging shared by all; then discount. */
+    /**
+     * PERSONAL: personal dishes own; public dishes shared by participants; packaging shared by all; then discount.
+     */
     public static List<Result> personal(List<Member> members, BigDecimal publicTotal,
                                         Set<Long> publicParticipantIds, BigDecimal packagingFee, BigDecimal discount) {
         int n = members.size();
@@ -70,7 +84,9 @@ public final class SplitCalculator {
         return rs;
     }
 
-    /** EQUAL: total shared equally, tail cents by join order (100/3 -> 33.34, 33.33, 33.33). */
+    /**
+     * EQUAL: total shared equally, tail cents by join order (100/3 -> 33.34, 33.33, 33.33).
+     */
     public static List<Result> equal(List<Member> members, BigDecimal total) {
         int n = members.size();
         long[] amt = new long[n];
@@ -85,7 +101,9 @@ public final class SplitCalculator {
         return rs;
     }
 
-    /** CUSTOM: non-negative and sum must equal total exactly. */
+    /**
+     * CUSTOM: non-negative and sum must equal total exactly.
+     */
     public static List<Result> custom(List<Member> members, Map<Long, BigDecimal> amounts, BigDecimal total) {
         long sum = 0;
         List<Result> rs = new ArrayList<>();
@@ -107,7 +125,9 @@ public final class SplitCalculator {
         return rs;
     }
 
-    /** Proportional discount allocation in cents with tail distribution. Public for tests/reuse. */
+    /**
+     * Proportional discount allocation in cents with tail distribution. Public for tests/reuse.
+     */
     public static List<BigDecimal> allocateDiscount(List<BigDecimal> preAmounts, List<Integer> joinOrders, BigDecimal discount) {
         List<Member> ms = new ArrayList<>();
         long[] pre = new long[preAmounts.size()];
@@ -140,7 +160,10 @@ public final class SplitCalculator {
         while (rem > 0) {
             for (int idx : priority) {
                 if (rem == 0) break;
-                if (disc[idx] < pre[idx]) { disc[idx]++; rem--; }
+                if (disc[idx] < pre[idx]) {
+                    disc[idx]++;
+                    rem--;
+                }
             }
         }
         return disc;

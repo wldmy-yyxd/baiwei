@@ -106,7 +106,7 @@ async function lock() {
         <el-checkbox v-if="preview.overBudget" v-model="confirmOver" style="margin-top:8px">我已确认超预算，仍要锁定结算</el-checkbox>
         <div style="margin-top:18px" class="row">
           <el-button type="primary" size="large" :loading="submitting" @click="lock">确认锁定并生成订单</el-button>
-          <span class="muted">锁定后房间不可再修改，各成员在订单页分别支付自己的账单（15 分钟内）。</span>
+          <span class="muted">锁定后房间不可再修改，成员在订单页支付自己的账单，也可帮他人代付或一次付清全桌（15 分钟内）。</span>
         </div>
       </div>
     </template>

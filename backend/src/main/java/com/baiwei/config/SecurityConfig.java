@@ -61,7 +61,12 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                 .requestMatchers(HttpMethod.POST, "/api/auth/register", "/api/auth/login").permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/merchants", "/api/merchants/**", "/api/announcements").permitAll()
-                .requestMatchers("/ws/**", "/swagger-ui/**", "/swagger-ui.html", "/v3/api-docs/**", "/uploads/**", "/error").permitAll()
+                // /druid/** = Druid monitoring page; it has its own login
+                // (DRUID_LOGIN_USERNAME/PASSWORD), so permitAll here is safe.
+                // CSRF is disabled and sessions are stateless for the JWT API;
+                // the Druid servlet keeps its own login state in the servlet
+                // session, which Spring Security does not block.
+                .requestMatchers("/ws/**", "/swagger-ui/**", "/swagger-ui.html", "/v3/api-docs/**", "/uploads/**", "/error", "/druid/**").permitAll()
                 .anyRequest().authenticated())
             .exceptionHandling(eh -> eh
                 .authenticationEntryPoint((req, res, e) -> writeJson(res, 401, "未登录或登录已过期"))

@@ -493,16 +493,98 @@ public class CoreService {
 
     public PaymentRecord payOrder(Long orderId, Long userId, String idempotencyKey) {
         synchronized (("pay-" + orderId).intern()) { // per-order: members serialize, no stale PARTIAL
-            return tx.execute(status -> doPay(orderId, userId, idempotencyKey));
+            return tx.execute(status -> doPay(orderId, userId, userId, idempotencyKey, true));
         }
     }
 
-    private PaymentRecord doPay(Long orderId, Long userId, String idempotencyKey) {
-        OrderMaster o = orderOr404(orderId);
-        OrderShare share = shares.selectOne(new LambdaQueryWrapper<OrderShare>()
+    /** Pay another member's share on their behalf (代付). Payer must be a member of the same order. */
+    public PaymentRecord payForOrder(Long orderId, Long payerId, Long targetUserId, String idempotencyKey) {
+        synchronized (("pay-" + orderId).intern()) {
+            return tx.execute(status -> doPay(orderId, payerId, targetUserId, idempotencyKey, false));
+        }
+    }
+
+    /**
+     * Pay every still-unpaid share of the order in one go (一次付清全桌),
+     * including the payer's own. Runs under the same per-order lock and one
+     * transaction: shares already paid by someone else are skipped (never
+     * charged twice), the rest are paid all-or-nothing.
+     */
+    public List<PaymentRecord> payAllOrder(Long orderId, Long payerId, String idempotencyKey) {
+        synchronized (("pay-" + orderId).intern()) {
+            return tx.execute(status -> doPayAll(orderId, payerId, idempotencyKey));
+        }
+    }
+
+    private void requirePayable(OrderMaster o) {
+        if ("CLOSED".equals(o.getPayStatus())) throw BizException.bad("订单已关闭，无法支付");
+        if (o.getPayDeadline() != null && LocalDateTime.now().isAfter(o.getPayDeadline())
+                && ("UNPAID".equals(o.getPayStatus()) || "PARTIAL".equals(o.getPayStatus())))
+            throw BizException.bad("支付已超时，订单将自动关闭");
+    }
+
+    private OrderShare shareOf(Long orderId, Long userId) {
+        return shares.selectOne(new LambdaQueryWrapper<OrderShare>()
                 .eq(OrderShare::getOrderId, orderId).eq(OrderShare::getUserId, userId));
-        if (share == null) throw BizException.forbidden();
-        if ("PAID".equals(share.getPayStatus())) {
+    }
+
+    /**
+     * Claim one share with a conditional update (CAS): only the request that
+     * flips UNPAID -> PAID wins, so concurrent self-pay / pay-for / pay-all
+     * can never charge the same share twice. Records the actual payer.
+     */
+    private PaymentRecord claimShare(OrderMaster o, OrderShare share, Long payerId, String idempotencyKey) {
+        int claimed = shares.update(null,
+                new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<OrderShare>()
+                        .eq("id", share.getId()).eq("pay_status", "UNPAID")
+                        .set("pay_status", "PAID").set("payer_id", payerId));
+        if (claimed == 0) throw BizException.conflict("该成员账单已支付，请勿重复支付");
+        share.setPayStatus("PAID");
+        share.setPayerId(payerId);
+        PaymentRecord p = new PaymentRecord();
+        p.setOrderId(o.getId()); p.setShareId(share.getId());
+        p.setUserId(payerId); // actual payer; share owner is share.userId
+        p.setPaymentNo("PAY" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMddHHmmssSSS"))
+                + share.getId());
+        p.setAmount(share.getAmount()); // amount always equals the member's share, never client input
+        p.setStatus("SUCCESS"); p.setPayTime(LocalDateTime.now()); p.setIdempotencyKey(idempotencyKey);
+        payments.insert(p);
+        if (!payerId.equals(share.getUserId()))
+            notify(share.getUserId(), "PAID_FOR_YOU", "有人帮你付了账单",
+                    nickname(payerId) + " 已帮你支付订单 " + o.getOrderNo() + " 的账单 "
+                            + SplitCalculator.money(share.getAmount()) + " 元");
+        return p;
+    }
+
+    private void afterPayment(OrderMaster o, Long payerId, String action) {
+        List<OrderShare> all = sharesOf(o.getId());
+        boolean allPaid = all.stream().allMatch(s -> "PAID".equals(s.getPayStatus()));
+        if (allPaid) {
+            o.setPayStatus("PAID");
+            o.setPaidTime(LocalDateTime.now());
+            o.setAcceptDeadline(LocalDateTime.now().plusMinutes(acceptTimeoutMinutes));
+            Merchant merchant = merchants.selectById(o.getMerchantId());
+            if (merchant != null) notify(merchant.getOwnerUserId(), "ORDER_PAID", "新订单待接单",
+                    "订单 " + o.getOrderNo() + " 全员已支付，请及时接单");
+        } else {
+            o.setPayStatus("PARTIAL");
+        }
+        orders.updateById(o);
+        audit(payerId, action, "order:" + o.getId(), "SUCCESS");
+        pushAfterCommit(o.getRoomId(), "ORDER_CHANGED");
+    }
+
+    private PaymentRecord doPay(Long orderId, Long payerId, Long targetUserId,
+                                String idempotencyKey, boolean selfPay) {
+        OrderMaster o = orderOr404(orderId);
+        OrderShare payerShare = shareOf(orderId, payerId);
+        OrderShare share = payerId.equals(targetUserId) ? payerShare : shareOf(orderId, targetUserId);
+        if (share == null) throw BizException.bad("该成员不在本订单中，无法代付");
+        String rejection = PureLogic.payShareRejection(payerShare != null,
+                share.getPayStatus(), o.getPayStatus());
+        if ("NOT_MEMBER".equals(rejection)) throw BizException.forbidden();
+        if ("ALREADY_PAID".equals(rejection)) {
+            if (!selfPay) throw BizException.conflict("该成员账单已支付，请勿重复支付");
             PaymentRecord exist = payments.selectOne(new LambdaQueryWrapper<PaymentRecord>()
                     .eq(PaymentRecord::getShareId, share.getId()));
             if (exist != null) {
@@ -517,36 +599,25 @@ public class CoreService {
                 }
                 return exist; // idempotent: return original payment
             }
+            throw BizException.conflict("该成员账单已支付，请勿重复支付");
         }
-        if ("CLOSED".equals(o.getPayStatus())) throw BizException.bad("订单已关闭，无法支付");
-        if (o.getPayDeadline() != null && LocalDateTime.now().isAfter(o.getPayDeadline())
-                && ("UNPAID".equals(o.getPayStatus()) || "PARTIAL".equals(o.getPayStatus())))
-            throw BizException.bad("支付已超时，订单将自动关闭");
-        PaymentRecord p = new PaymentRecord();
-        p.setOrderId(orderId); p.setShareId(share.getId()); p.setUserId(userId);
-        p.setPaymentNo("PAY" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMddHHmmssSSS"))
-                + share.getId());
-        p.setAmount(share.getAmount()); // amount always equals the member's share
-        p.setStatus("SUCCESS"); p.setPayTime(LocalDateTime.now()); p.setIdempotencyKey(idempotencyKey);
-        payments.insert(p);
-        share.setPayStatus("PAID");
-        shares.updateById(share);
-        List<OrderShare> all = sharesOf(orderId);
-        boolean allPaid = all.stream().allMatch(s -> "PAID".equals(s.getPayStatus()));
-        if (allPaid) {
-            o.setPayStatus("PAID");
-            o.setPaidTime(LocalDateTime.now());
-            o.setAcceptDeadline(LocalDateTime.now().plusMinutes(acceptTimeoutMinutes));
-            Merchant merchant = merchants.selectById(o.getMerchantId());
-            if (merchant != null) notify(merchant.getOwnerUserId(), "ORDER_PAID", "新订单待接单",
-                    "订单 " + o.getOrderNo() + " 全员已支付，请及时接单");
-        } else {
-            o.setPayStatus("PARTIAL");
-        }
-        orders.updateById(o);
-        audit(userId, "PAY", "order:" + orderId, "SUCCESS");
-        pushAfterCommit(o.getRoomId(), "ORDER_CHANGED");
+        requirePayable(o);
+        PaymentRecord p = claimShare(o, share, payerId, idempotencyKey);
+        afterPayment(o, payerId, selfPay ? "PAY" : "PAY_FOR");
         return p;
+    }
+
+    private List<PaymentRecord> doPayAll(Long orderId, Long payerId, String idempotencyKey) {
+        OrderMaster o = orderOr404(orderId);
+        if (shareOf(orderId, payerId) == null) throw BizException.forbidden();
+        requirePayable(o);
+        List<OrderShare> unpaid = sharesOf(orderId).stream()
+                .filter(s -> !"PAID".equals(s.getPayStatus())).toList();
+        if (unpaid.isEmpty()) throw BizException.conflict("全桌账单已全部付清，请勿重复支付");
+        List<PaymentRecord> rs = new ArrayList<>();
+        for (OrderShare s : unpaid) rs.add(claimShare(o, s, payerId, idempotencyKey));
+        afterPayment(o, payerId, "PAY_ALL");
+        return rs;
     }
 
     /** Close order: revoke simulated payments, release reserved stock, notify members. */
