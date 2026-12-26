@@ -23,11 +23,11 @@
 |---|---|
 | 前端 | Vue 3 + TypeScript + Element Plus + Pinia + Vue Router + Axios（Vite） |
 | 后端 | Java 21 + Spring Boot 3.x + Spring Security（JWT）+ MyBatis-Plus，模块化单体 |
-| 数据库 | MySQL 8（utf8mb4）+ Druid 连接池（监控页 `/druid`，登录账号见 application.yml 的 DRUID_LOGIN_USERNAME/PASSWORD，默认 admin/druid123，上线前请改） |
+| 数据库 | MySQL 8（utf8mb4）+ Druid 连接池（监控页 `/druid` 默认关闭，设置环境变量后开启） |
 | 实时 | WebSocket（房间变更事件推送，客户端收到后重新拉取） |
 | AI | OpenAI 兼容大模型 API（默认 DeepSeek，JDK HttpClient 调用，无 Key/失败时自动降级规则引擎） |
 | 缓存 | Redis（可选，仅作缓存/加速；未安装不影响启动与核心功能） |
-| 文档 | Swagger / OpenAPI |
+| 文档 | Swagger / OpenAPI（默认关闭） |
 
 ## 环境要求（Windows）
 
@@ -39,34 +39,26 @@
 
 ## 数据库准备
 
-数据库连接默认：`jdbc:mysql://localhost:3306/baiwei`，用户名 `root`，**默认密码 root/root，可在 `backend/src/main/resources/application.yml` 或环境变量 `DB_PASSWORD` 修改**（推荐用环境变量，不要把真实密码提交到仓库）。
+后端启动时自动建库 `baiwei`（utf8mb4）与全部 20 张表，无内置账号与种子数据。数据库连接通过环境变量提供（必填，无默认值）：`DB_USERNAME`、`DB_PASSWORD`。也可手动执行 `sql/schema.sql` 建表。
 
-两种初始化方式，**任选其一**：
-
-**方式一（推荐，省事）：后端自动建表初始化**
-直接启动后端即可：后端会自动建库建表，并初始化演示账号、商家「川香小馆」、分类菜品、公告与帮助文档（已存在则跳过，可重复启动）。
-
-**方式二：手动导入 SQL**
-在 MySQL 命令行或图形工具（如 Navicat / MySQL Workbench）中按顺序执行：
-
-```bat
-mysql -uroot -p < sql\schema.sql
-mysql -uroot -p baiwei < sql\seed.sql
-```
-
-`schema.sql` 建库 `baiwei`（utf8mb4）与全部 20 张表；`seed.sql` 导入演示账号（BCrypt 哈希）、商家、5 个分类、14 道菜品、公告与帮助文档，均为 `INSERT IGNORE` 幂等，可重复执行。表结构细节见 [docs/数据库设计说明.md](docs/数据库设计说明.md)。
+首次部署创建管理员：设置环境变量 `ADMIN_USERNAME` 与 `ADMIN_PASSWORD`（至少 8 位）后启动后端，管理员账号不存在时自动创建一次；已存在则不修改。商家账号由管理员在后台创建，普通用户自行注册。
 
 ## 后端启动
 
-1. 用 IDEA 打开 `backend/` 目录，等待 Maven 依赖下载完成。
-2. 确认 `application.yml` 中数据库密码与本机 MySQL 一致（或设置环境变量 `DB_PASSWORD`）。
-3. 运行主类 `BaiweiApplication`（或在 `backend/` 下执行 `mvn spring-boot:run`）。
-4. 后端端口 **8080**，接口基址 `http://localhost:8080/api`。
-5. Swagger 接口文档：`http://localhost:8080/swagger-ui.html`（若配置了 context-path，以控制台打印地址为准）。
+启动前设置环境变量（PowerShell 示例，值替换为自己的）：
 
-可选环境变量：`DB_PASSWORD`（数据库密码）、`JWT_SECRET`（JWT 密钥，至少32位随机字符串）、`AI_API_KEY` / `AI_BASE_URL` / `AI_MODEL`（大模型，见下）。
+```powershell
+$env:DB_USERNAME="数据库用户名"
+$env:DB_PASSWORD="数据库密码"
+$env:JWT_SECRET="至少32位随机字符串"
+$env:ADMIN_USERNAME="管理员用户名"   # 仅首次创建管理员需要
+$env:ADMIN_PASSWORD="管理员密码"     # 至少8位
+mvn spring-boot:run
+```
 
-> **安全说明（重要）**：JWT 密钥没有内置默认值。本地不设置 `JWT_SECRET` 时后端会生成临时随机密钥并打印警告（重启后需重新登录，演示无影响）；`prod` profile 下未设置会拒绝启动。演示账号默认开启（`DEMO_ENABLED=true`），任何非本地部署必须设置 `DEMO_ENABLED=false`、`SWAGGER_ENABLED=false`、强随机 `JWT_SECRET`，并按需设置 `CORS_ALLOWED_ORIGINS`；前端生产构建用 `VITE_DEMO_ENABLED=false` 去掉一键填充。
+后端端口 **8080**，接口基址 `http://localhost:8080/api`。`DB_USERNAME`/`DB_PASSWORD`/`JWT_SECRET` 未设置时后端拒绝启动并打印原因。
+
+可选环境变量：`AI_API_KEY` / `AI_BASE_URL` / `AI_MODEL`（大模型，见下）、`CORS_ALLOWED_ORIGINS`、`SWAGGER_ENABLED=true`（开启 Swagger 接口文档，默认关闭）、`DRUID_MONITOR_ENABLED=true` + `DRUID_LOGIN_PASSWORD`（开启 Druid 监控页 `/druid`，默认关闭，登录用户名 `DRUID_LOGIN_USERNAME` 默认 admin）。
 
 ### 接入真大模型（AI 助手）
 
@@ -100,48 +92,23 @@ npm run dev
 
 前端端口 **5173**，浏览器打开 `http://localhost:5173`。开发环境下前端通过代理把 `/api` 转发到后端 8080，请先启动后端。
 
-## 演示账号
+## 使用流程
 
-| 角色 | 用户名 | 密码 | 说明 |
-|---|---|---|---|
-| 管理员 | `admin` | `admin123` | 用户/商家管理、公告、帮助文档、统计 |
-| 商家 | `merchant1` | `merchant123` | 绑定商家「川香小馆」（包装费 2.00 元，堂食+自提） |
-| 普通用户 | `user1` | `user123456` | 建议作为房间发起人 |
-| 普通用户 | `user2` | `user123456` | 房间成员 |
-| 普通用户 | `user3` | `user123456` | 房间成员 |
-
-演示多用户协同可用三个浏览器窗口（或无痕窗口）分别登录 user1/user2/user3。
-
-## 演示流程走查
-
-1. **注册/登录**：用 user1 登录（也可现场注册新账号，密码 8–20 位含字母+数字）。
-2. **建房间**：选商家「川香小馆」、堂食、计划人数 3、预算如 200 元、截止时间设为 1 小时后，创建后记下 8 位邀请码。
-3. **邀请加入**：user2、user3 在各自窗口输入邀请码加入同一房间，能看到成员列表实时变化。
-4. **点餐**：每人在菜单里加自己的个人菜品（个人购物车互相独立，只看到对方总额）；注意预算进度条。
-5. **投票**：user1 发起一道公共菜提议（如麻婆豆腐），3 人投票，2 票支持即过半通过，菜品进入公共购物车。
-6. **锁定**：user1 进入结算预览（核对菜品总额、公共总额、包装费、每人预估），选择分摊方式（默认按个人消费），确认锁定生成订单。
-7. **分摊与支付**：三人打开订单查看全桌账单，各自在线支付；也可演示一人点「帮他付」代付、或「一次付清全桌」请客，只付 2 人时订单为「部分支付」。
-8. **商家接单**：merchant1 登录，订单列表出现该订单（仅全员已支付可见），依次点接单 → 完成。
-9. **查订单**：回到 user1 查看订单，支付状态「已支付」、履约状态「已完成」分别展示，订单项为快照。
-10. **售后**：任一成员在订单详情对某道菜提交售后（如餐品质量，附 1 张图片），商家端处理并填写意见。
-11. **AI 助手**（已嵌入各页面）：商家页点「AI 帮我配菜」，按钮选人数预算、输入框写补充要求（如「我对花生过敏，不要香菜」），要求会传给大模型一起决策，过敏忌口由后端硬约束过滤；房间里可让 AI 推荐公共菜/配整桌，结算页有预算分摊助手，订单页可问 AI 订单状态与价格。
-
-也可以用脚本自动走一遍主流程与验收用例（需后端已启动）：
-
-```bat
-python scripts\smoke_test.py
-python scripts\acceptance_test.py
-```
+1. 管理员登录后台，创建商家账号；商家登录维护分类、菜品与规格。
+2. 用户注册登录，选商家创建聚餐房间（2–8 人），把 8 位邀请码发给同伴加入。
+3. 各自加个人菜品；公共菜品发起提议投票，过半通过后进入公共购物车。
+4. 发起人锁定结算、选择分摊方式生成订单；成员各自支付、代付或一次付清全桌。
+5. 全员支付后商家接单 → 制作中 → 已完成；成员可申请售后，AI 助手可查订单、解释费用、推荐搭配。
 
 ## 常见问题
 
 - **端口占用（8080 / 5173）**：关掉占用程序，或改后端 `application.yml` 的 `server.port` / 前端 `vite.config` 的端口；Windows 查占用：`netstat -ano | findstr :8080`，再在任务管理器按 PID 结束进程。
 - **MySQL 未启动**：服务里启动 MySQL80 服务，或 `net start MySQL80`（服务名以本机为准）；先用 `mysql -uroot -p` 验证能登录。
-- **数据库密码不对**：默认 root/root，可在 `application.yml` 或环境变量 `DB_PASSWORD` 修改为本机实际密码；报错 `Access denied for user 'root'` 基本就是这个问题。
+- **数据库连接失败**：确认已设置环境变量 `DB_USERNAME`/`DB_PASSWORD` 且与 MySQL 实际账号一致；报错 `Access denied` 基本就是这个问题。
 - **Redis 未装**：不影响。Redis 只是可选缓存层，未安装时后端自动降级，核心点餐/结算/支付照常。
 - **AI 无 Key / 模型不可用**：AI 自动降级到规则引擎（规则答疑/推荐，响应 `source=rule`），预算计算、订单查询等非 AI 功能不受影响；按上文「接入真大模型」设置 `AI_API_KEY` 后重启后端即可启用大模型（`source=llm`）。
 - **前端页面空白或接口 404**：确认后端已启动在 8080、前端是 `npm run dev` 的 5173；清浏览器缓存或看浏览器控制台网络请求。
-- **登录提示账号锁定**：连续 5 次密码错误会锁定 15 分钟，等锁定到期或换演示账号。
+- **登录提示账号锁定**：连续 5 次密码错误会锁定 15 分钟，等锁定到期后再试。
 - **邀请码加入失败**：检查是否过期（超过拼单截止时间）、房间是否已满 8 人、邀请码是否被发起人重置过（旧码失效）。
 
 ## 目录结构
@@ -151,16 +118,6 @@ baiwei/
 ├── backend/                 # Spring Boot 后端（IDEA 打开此目录）
 ├── frontend/                # Vue 3 前端（npm install && npm run dev）
 ├── sql/
-│   ├── schema.sql           # MySQL 8 建库建表（20 张表）
-│   └── seed.sql             # 种子数据（演示账号/商家/菜品/公告/帮助文档，幂等）
-├── docs/
-│   ├── API契约.md           # 前后端接口契约（路径/枚举/演示账号以此为准）
-│   ├── 数据库设计说明.md     # ER 关系、表清单、状态机汇总
-│   ├── 验收自测报告.md       # AT-01~AT-12 自测结果与已知限制
-│   ├── 协作开发指南.md       # 同伴克隆、启动与 Git 协作约定
-│   └── 答辩要点.md           # AI 亮点、常见提问与演示顺序
-├── scripts/
-│   ├── smoke_test.py        # 主流程冒烟测试（标准库，--base 可改基址）
-│   └── acceptance_test.py   # AT-01~AT-12 接口级验收测试
+│   └── schema.sql           # MySQL 8 建库建表（20 张表）
 └── README.md
 ```

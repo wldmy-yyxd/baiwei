@@ -1,6 +1,6 @@
 -- 百味成席 数据库建表脚本（MySQL 8）
 -- 与后端 backend/src/main/resources/db/schema.sql 保持一致（后端启动自动执行，本脚本供手动导入/课程答辩展示）
--- 用法：mysql -uroot -p < sql/schema.sql   然后导入 sql/seed.sql
+-- 用法：mysql -u<用户名> -p < sql/schema.sql
 CREATE DATABASE IF NOT EXISTS baiwei DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 USE baiwei;
 SET NAMES utf8mb4;

@@ -10,7 +10,7 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * Single-node sliding-window rate limiter (in-memory).
  * Keys are namespaced by callers, e.g. "login:ip:1.2.3.4", "ai:user:42".
- * Suitable for the course/demo single-instance deployment; move to Redis
+ * Suitable for single-instance deployment; move to Redis
  * when running multiple instances.
  */
 @Component
